@@ -1,0 +1,131 @@
+{
+  "ed25519_pubkey_hex": "afb322be7d5f3fe383cf3f5c25d887a0282f1584995164c16dce4d91f5a44434",
+  "canonicalization_cases": [
+    {
+      "input": "  https://Panel.Old.com:8443/sub/AbCd_123/?flag=xray#MyVPN ",
+      "expected": "/sub/AbCd_123?flag=xray"
+    },
+    {
+      "input": "https://panel.marzban.example:8443/sub/eyJhbGciOiJIUzI1NiJ9/",
+      "expected": "/sub/eyJhbGciOiJIUzI1NiJ9"
+    },
+    {
+      "input": "https://sub.remna.example/api/sub/AbCdEf_12345?format=clash#MyProfile",
+      "expected": "/api/sub/AbCdEf_12345?format=clash"
+    },
+    {
+      "input": "https://hid.example.net/secretPath/12345678-1234-1234-1234-1234567890ab/all.txt?name=Device1",
+      "expected": "/secretPath/12345678-1234-1234-1234-1234567890ab/all.txt?name=Device1"
+    },
+    {
+      "input": "https://v2b.example.org/api/v1/client/subscribe?token=deadbeef0123",
+      "expected": "/api/v1/client/subscribe?token=deadbeef0123"
+    },
+    {
+      "input": "https://xui.example.com:2096/sub/ClientName123#My%20VPN",
+      "expected": "/sub/ClientName123"
+    },
+    {
+      "input": "https://panel.example.com?token=abc",
+      "expected": "/?token=abc"
+    },
+    {
+      "input": "https://panel.example.com/",
+      "expected": "/"
+    }
+  ],
+  "invite_client": {
+    "client_secret_hex": "0521862a73056518d2d5b15d9a6c6fecccd160417d8757ec286ab16705b7884d",
+    "client_secret_b64url": "BSGGKnMFZRjS1bFdmmxv7MzRYEF9h1fsKGqxZwW3iE0",
+    "initial_sub_url": "https://panel.old.example/sub/InviteClientToken",
+    "mirrors": [
+      "https://mirror2.example.invalid/manifest.json",
+      "https://mirror1.example.invalid/manifest.json"
+    ],
+    "invite_link": "tgvpn://v1/eyJrIjoiQlNHR0tuTUZaUmpTMWJGZG1teHY3TXpSWUVGOWgxZnNLR3F4WndXM2lFMCIsInUiOiJodHRwczovL3BhbmVsLm9sZC5leGFtcGxlL3N1Yi9JbnZpdGVDbGllbnRUb2tlbiIsIm0iOlsiaHR0cHM6Ly9taXJyb3IyLmV4YW1wbGUuaW52YWxpZC9tYW5pZmVzdC5qc29uIiwiaHR0cHM6Ly9taXJyb3IxLmV4YW1wbGUuaW52YWxpZC9tYW5pZmVzdC5qc29uIl19",
+    "slot_id": "7fbeb64b1dc9ab7e",
+    "slot_key_hex": "72d27b0716e11221fb6d48ebb27f7be855e155723e2b9b5dce9686a944c03148",
+    "nonce_b64": "ERERERERERERERER",
+    "expected_plaintext": {
+      "status": "active",
+      "sub_urls": [
+        "https://panel.new.example/sub/InviteClientToken",
+        "https://backup.new.example/sub/InviteClientToken"
+      ],
+      "mirrors": [
+        "https://mirror2.example.invalid/manifest.json",
+        "https://mirror1.example.invalid/manifest.json"
+      ],
+      "refresh_sec": 21600
+    }
+  },
+  "legacy_url_client": {
+    "raw_url": "  https://Panel.Old.com:8443/sub/AbCd_123/?flag=xray#MyVPN ",
+    "canonical_url": "/sub/AbCd_123?flag=xray",
+    "client_secret_hex": "599b81bceb8fe25c4640d79d6699d6bf52c9c88c1fe28568dfe87c3f5fdf93e9",
+    "client_secret_b64url": "WZuBvOuP4lxGQNedZpnWv1LJyIwf4oVo3-h8P1_fk-k",
+    "slot_id": "dcbb2881065a8c2a",
+    "slot_key_hex": "89cad8dd8dfb030e0ee13b136a27b07872a834fdd8708d6b13ab79e537c44a30",
+    "nonce_b64": "IiIiIiIiIiIiIiIi",
+    "expected_plaintext": {
+      "status": "active",
+      "sub_urls": [
+        "https://panel.new.example:8443/sub/AbCd_123?flag=xray"
+      ],
+      "mirrors": [
+        "https://mirror2.example.invalid/manifest.json",
+        "https://mirror1.example.invalid/manifest.json"
+      ],
+      "refresh_sec": 21600
+    }
+  },
+  "revoked_client": {
+    "client_secret_hex": "3f131409072e7b8a2f288a67b38fa74df280a700f04fe1807d4da58c232b86c3",
+    "client_secret_b64url": "PxMUCQcue4ovKIpns4-nTfKApwDwT-GAfU2ljCMrhsM",
+    "slot_id": "5334192880e1c172",
+    "slot_key_hex": "0ee912d2ca64dbff99d709e2f3ecb3d40855ee26aa7baa95e200f36a4e686bbb",
+    "nonce_b64": "MzMzMzMzMzMzMzMz",
+    "expected_plaintext": {
+      "status": "revoked",
+      "sub_urls": [],
+      "mirrors": [
+        "https://mirror2.example.invalid/manifest.json",
+        "https://mirror1.example.invalid/manifest.json"
+      ],
+      "refresh_sec": 21600
+    }
+  },
+  "manifest_v15_canonical_msg": "tgvpn-manifest-v1\n15\n1760000000\n1762592000\nABEiM0RVZneImaq7zN3u/w==\nhttps://mirror1.example.invalid/manifest.json,https://mirror2.example.invalid/manifest.json\n5334192880e1c172:MzMzMzMzMzMzMzMzUdGg86DphPJULzc0tiXv6PUO6kXRNBXISlym9UDurA2PdQMMF/vITY6Nb9mBWG8rfO9rvdBfuvbGYnn/yKhYQnT+k/S5SaHdD5mroBLYUgApWI49UugJv8Uiqsd2PS9HcOMgfFfVWV/OLWfdPvpfyOppARvyOv8CmS9Nj7CeQfJ8zWbjXQC04iM4ijygauUitBIiatNNeQH9LVLPp4xVcGjU1ipAI8xTpY+PxzJQDGGO+w==\n7fbeb64b1dc9ab7e:ERERERERERERERERSH2xX1tNRp4SlGtCl2+MFtBkKlvNMptCeJxmPEcW4DIHxQHJ2Tw55UUynfLKfR/Lef4NFmHE/vp1D4nBCb4dHIn22/dwP0EmKEErQgpJPG+hY8jvzQLTu9crrqXlCtH6XPlvzVZGJzr8lz1ULa3/WT56lYMzjl+CTsKA5FojgZ1yGlPUEV0DUKvx4gK8D1YRoIQEcMndpb5IZNzTCqkG9YNmy+iUNwil0+Miu11Bk0tZOn2siisbllxC168deAluLdyVhn+DO8UjXKj61MBJ+2XkQycBDNUSaY0OG45ThRRN+MP1SMTrCm8Vz/FQmXDKcClsZVF4KS8lU76tpun5ElZWcFDDiCpOOWswEIdzp9fB4fPekg==\ndcbb2881065a8c2a:IiIiIiIiIiIiIiIineAVEmK8l7027HAaM5xs8dux9Lz44qfYzSPQi5eoI86Yo+YMpMsn0ipSJrKbXTtCSXsKycBUJC1mtGt9fIBhJZM6Wn4VcFzHFLeBraJ3bxyAn0sEtD997kjWTO8VVcunMmmi7MZI4QWbqsFgjL7BtM9YK+Odk+cF4Vy5fsxDqAj6dkG6/aim4bI1uR2BOjUstxiWFkeW4019RaX8vfWnJKTrwq3CKTvfjX+Db7MUQmHNRHB71ON7ZKql731jJVXfIbHe+OvgZsWkt00pXe+BsJ97u39AaYD/isrFUWaPWRCU56vVWSeMiQ==",
+  "manifest_v15": {
+    "v": 15,
+    "iat": 1760000000,
+    "exp": 1762592000,
+    "salt": "ABEiM0RVZneImaq7zN3u/w==",
+    "mirrors": [
+      "https://mirror2.example.invalid/manifest.json",
+      "https://mirror1.example.invalid/manifest.json"
+    ],
+    "slots": {
+      "7fbeb64b1dc9ab7e": "ERERERERERERERERSH2xX1tNRp4SlGtCl2+MFtBkKlvNMptCeJxmPEcW4DIHxQHJ2Tw55UUynfLKfR/Lef4NFmHE/vp1D4nBCb4dHIn22/dwP0EmKEErQgpJPG+hY8jvzQLTu9crrqXlCtH6XPlvzVZGJzr8lz1ULa3/WT56lYMzjl+CTsKA5FojgZ1yGlPUEV0DUKvx4gK8D1YRoIQEcMndpb5IZNzTCqkG9YNmy+iUNwil0+Miu11Bk0tZOn2siisbllxC168deAluLdyVhn+DO8UjXKj61MBJ+2XkQycBDNUSaY0OG45ThRRN+MP1SMTrCm8Vz/FQmXDKcClsZVF4KS8lU76tpun5ElZWcFDDiCpOOWswEIdzp9fB4fPekg==",
+      "dcbb2881065a8c2a": "IiIiIiIiIiIiIiIineAVEmK8l7027HAaM5xs8dux9Lz44qfYzSPQi5eoI86Yo+YMpMsn0ipSJrKbXTtCSXsKycBUJC1mtGt9fIBhJZM6Wn4VcFzHFLeBraJ3bxyAn0sEtD997kjWTO8VVcunMmmi7MZI4QWbqsFgjL7BtM9YK+Odk+cF4Vy5fsxDqAj6dkG6/aim4bI1uR2BOjUstxiWFkeW4019RaX8vfWnJKTrwq3CKTvfjX+Db7MUQmHNRHB71ON7ZKql731jJVXfIbHe+OvgZsWkt00pXe+BsJ97u39AaYD/isrFUWaPWRCU56vVWSeMiQ==",
+      "5334192880e1c172": "MzMzMzMzMzMzMzMzUdGg86DphPJULzc0tiXv6PUO6kXRNBXISlym9UDurA2PdQMMF/vITY6Nb9mBWG8rfO9rvdBfuvbGYnn/yKhYQnT+k/S5SaHdD5mroBLYUgApWI49UugJv8Uiqsd2PS9HcOMgfFfVWV/OLWfdPvpfyOppARvyOv8CmS9Nj7CeQfJ8zWbjXQC04iM4ijygauUitBIiatNNeQH9LVLPp4xVcGjU1ipAI8xTpY+PxzJQDGGO+w=="
+    },
+    "sig": "s0mPPeQ6piuw1wHvfpoWGoZCB5EwWx7tGtDypxifgynG2wapTpeeB+4YPPKoRXUXQpA5CgH0rUQThkBiNeraDg=="
+  },
+  "tampered_manifest": {
+    "v": 15,
+    "iat": 1760000000,
+    "exp": 1762592000,
+    "salt": "ABEiM0RVZneImaq7zN3u/w==",
+    "mirrors": [
+      "https://evil.example.invalid/manifest.json",
+      "https://mirror1.example.invalid/manifest.json"
+    ],
+    "slots": {
+      "7fbeb64b1dc9ab7e": "ERERERERERERERERSH2xX1tNRp4SlGtCl2+MFtBkKlvNMptCeJxmPEcW4DIHxQHJ2Tw55UUynfLKfR/Lef4NFmHE/vp1D4nBCb4dHIn22/dwP0EmKEErQgpJPG+hY8jvzQLTu9crrqXlCtH6XPlvzVZGJzr8lz1ULa3/WT56lYMzjl+CTsKA5FojgZ1yGlPUEV0DUKvx4gK8D1YRoIQEcMndpb5IZNzTCqkG9YNmy+iUNwil0+Miu11Bk0tZOn2siisbllxC168deAluLdyVhn+DO8UjXKj61MBJ+2XkQycBDNUSaY0OG45ThRRN+MP1SMTrCm8Vz/FQmXDKcClsZVF4KS8lU76tpun5ElZWcFDDiCpOOWswEIdzp9fB4fPekg==",
+      "dcbb2881065a8c2a": "IiIiIiIiIiIiIiIineAVEmK8l7027HAaM5xs8dux9Lz44qfYzSPQi5eoI86Yo+YMpMsn0ipSJrKbXTtCSXsKycBUJC1mtGt9fIBhJZM6Wn4VcFzHFLeBraJ3bxyAn0sEtD997kjWTO8VVcunMmmi7MZI4QWbqsFgjL7BtM9YK+Odk+cF4Vy5fsxDqAj6dkG6/aim4bI1uR2BOjUstxiWFkeW4019RaX8vfWnJKTrwq3CKTvfjX+Db7MUQmHNRHB71ON7ZKql731jJVXfIbHe+OvgZsWkt00pXe+BsJ97u39AaYD/isrFUWaPWRCU56vVWSeMiQ==",
+      "5334192880e1c172": "MzMzMzMzMzMzMzMzUdGg86DphPJULzc0tiXv6PUO6kXRNBXISlym9UDurA2PdQMMF/vITY6Nb9mBWG8rfO9rvdBfuvbGYnn/yKhYQnT+k/S5SaHdD5mroBLYUgApWI49UugJv8Uiqsd2PS9HcOMgfFfVWV/OLWfdPvpfyOppARvyOv8CmS9Nj7CeQfJ8zWbjXQC04iM4ijygauUitBIiatNNeQH9LVLPp4xVcGjU1ipAI8xTpY+PxzJQDGGO+w=="
+    },
+    "sig": "s0mPPeQ6piuw1wHvfpoWGoZCB5EwWx7tGtDypxifgynG2wapTpeeB+4YPPKoRXUXQpA5CgH0rUQThkBiNeraDg=="
+  }
+}
