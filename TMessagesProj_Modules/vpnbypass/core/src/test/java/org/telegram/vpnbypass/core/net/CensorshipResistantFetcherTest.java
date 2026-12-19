@@ -4,6 +4,11 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.Test;
 import org.telegram.vpnbypass.core.security.SessionCredentials;
 
+import javax.net.ssl.HandshakeCompletedListener;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSession;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -164,12 +169,19 @@ public class CensorshipResistantFetcherTest {
     }
 
     @Test
-    public void dohResolver_resolvesLiteralsAndMockDohJson() throws Exception {
+    public void dohResolver_resolvesLiteralsAndFiltersPrivateIpsFromDohJson() throws Exception {
         HttpServer dohServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         dohServer.createContext("/dns-query", exchange -> {
             String accept = exchange.getRequestHeaders().getFirst("Accept");
             assertEquals("application/dns-json", accept);
-            byte[] body = ("{\"Status\":0,\"Answer\":[{\"name\":\"mirror.example.invalid.\",\"type\":1,\"TTL\":60,\"data\":\"127.0.0.1\"}]}")
+            byte[] body = ("{\"Status\":0,\"Answer\":["
+                    + "{\"name\":\"mirror.example.invalid.\",\"type\":1,\"TTL\":60,\"data\":\"127.0.0.1\"},"
+                    + "{\"name\":\"mirror.example.invalid.\",\"type\":1,\"TTL\":60,\"data\":\"192.168.1.1\"},"
+                    + "{\"name\":\"mirror.example.invalid.\",\"type\":1,\"TTL\":60,\"data\":\"169.254.169.254\"},"
+                    + "{\"name\":\"mirror.example.invalid.\",\"type\":1,\"TTL\":60,\"data\":\"0.0.0.0\"},"
+                    + "{\"name\":\"mirror.example.invalid.\",\"type\":1,\"TTL\":60,\"data\":\"224.0.0.1\"},"
+                    + "{\"name\":\"mirror.example.invalid.\",\"type\":1,\"TTL\":60,\"data\":\"93.184.216.34\"}"
+                    + "]}")
                     .getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "application/dns-json");
             exchange.sendResponseHeaders(200, body.length);
@@ -185,7 +197,7 @@ public class CensorshipResistantFetcherTest {
 
             List<InetAddress> resolved = resolver.resolve("mirror.example.invalid", 3000);
             assertEquals(1, resolved.size());
-            assertEquals("127.0.0.1", resolved.get(0).getHostAddress());
+            assertEquals("93.184.216.34", resolved.get(0).getHostAddress());
 
             List<InetAddress> literal = resolver.resolve("127.0.0.1", 1000);
             assertEquals(1, literal.size());
@@ -197,17 +209,6 @@ public class CensorshipResistantFetcherTest {
 
     @Test
     public void fetchBytes_directHttpsViaDoh_preservesSniInTlsClientHello() throws Exception {
-        HttpServer dohServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        dohServer.createContext("/dns-query", exchange -> {
-            byte[] body = ("{\"Status\":0,\"Answer\":[{\"name\":\"mirror.example.invalid.\",\"type\":1,\"TTL\":60,\"data\":\"127.0.0.1\"}]}")
-                    .getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(200, body.length);
-            try (OutputStream os = exchange.getResponseBody()) {
-                os.write(body);
-            }
-        });
-        dohServer.start();
-
         byte[] capturedClientHello = new byte[2048];
         AtomicInteger capturedLen = new AtomicInteger(0);
         CountDownLatch helloReceived = new CountDownLatch(1);
@@ -228,9 +229,8 @@ public class CensorshipResistantFetcherTest {
             listener.setDaemon(true);
             listener.start();
 
-            String dohEndpoint = "http://127.0.0.1:" + dohServer.getAddress().getPort() + "/dns-query";
-            CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher(new DoHResolver(List.of(dohEndpoint)));
-            String httpsUrl = "https://mirror.example.invalid:" + tlsSink.getLocalPort() + "/manifest.json";
+            CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher();
+            String httpsUrl = "https://localhost:" + tlsSink.getLocalPort() + "/manifest.json";
 
             // Expect IOException because tlsSink closes after reading ClientHello
             assertThrows(IOException.class, () ->
@@ -241,9 +241,244 @@ public class CensorshipResistantFetcherTest {
             assertTrue("Expected TLS ClientHello bytes", len > 5);
             assertEquals("Expected TLS Handshake record (0x16)", 0x16, capturedClientHello[0] & 0xFF);
             String helloAscii = new String(capturedClientHello, 0, len, StandardCharsets.ISO_8859_1);
-            assertTrue("TLS ClientHello must preserve SNI hostname", helloAscii.contains("mirror.example.invalid"));
+            assertTrue("TLS ClientHello must preserve SNI hostname", helloAscii.contains("localhost"));
+        }
+    }
+
+    @Test
+    public void fetchBytes_malformedLocationRedirect_failsOverToNextMirror() throws Exception {
+        byte[] expected = "{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
+
+        HttpServer badRedirect = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        badRedirect.createContext("/manifest.json", exchange -> {
+            exchange.getResponseHeaders().set("Location", "http://[::1");
+            exchange.sendResponseHeaders(302, -1);
+        });
+        badRedirect.start();
+
+        HttpServer goodMirror = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        goodMirror.createContext("/manifest.json", exchange -> {
+            exchange.sendResponseHeaders(200, expected.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(expected);
+            }
+        });
+        goodMirror.start();
+
+        try {
+            String url1 = "http://127.0.0.1:" + badRedirect.getAddress().getPort() + "/manifest.json";
+            String url2 = "http://127.0.0.1:" + goodMirror.getAddress().getPort() + "/manifest.json";
+
+            CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher();
+            byte[] actual = fetcher.fetchBytes(List.of(url1, url2), null, 3000, 1024 * 1024);
+            assertArrayEquals(expected, actual);
         } finally {
-            dohServer.stop(0);
+            badRedirect.stop(0);
+            goodMirror.stop(0);
+        }
+    }
+
+    @Test
+    public void fetchBytes_httpsToHttpRedirectDowngrade_isRejected() throws Exception {
+        AtomicInteger downgradedHits = new AtomicInteger(0);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        int port = server.getAddress().getPort();
+        server.createContext("/start", exchange -> {
+            exchange.getResponseHeaders().set("Location", "http://127.0.0.1:" + port + "/downgraded");
+            exchange.sendResponseHeaders(302, -1);
+        });
+        server.createContext("/downgraded", exchange -> {
+            downgradedHits.incrementAndGet();
+            byte[] body = "downgraded".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+        server.start();
+
+        try {
+            SSLSocketFactory passthroughTlsFactory = new PassthroughSSLSocketFactory();
+            CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher(
+                    new DoHResolver(),
+                    passthroughTlsFactory,
+                    (host, session) -> true
+            );
+
+            IOException ex = assertThrows(IOException.class, () ->
+                    fetcher.fetchBytes(List.of("https://127.0.0.1:" + port + "/start"), null, 3000, 1024 * 1024));
+            assertNotNullCauseMessage(ex, "downgrade");
+            assertEquals(0, downgradedHits.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static void assertNotNullCauseMessage(Throwable t, String needle) {
+        Throwable cur = t;
+        while (cur != null) {
+            if (cur.getMessage() != null && cur.getMessage().toLowerCase().contains(needle)) {
+                return;
+            }
+            cur = cur.getCause();
+        }
+        throw new AssertionError("Expected cause message containing '" + needle + "', got: " + t);
+    }
+
+    private static final class PassthroughSSLSocketFactory extends SSLSocketFactory {
+        @Override
+        public String[] getDefaultCipherSuites() {
+            return new String[0];
+        }
+
+        @Override
+        public String[] getSupportedCipherSuites() {
+            return new String[0];
+        }
+
+        @Override
+        public Socket createSocket(Socket s, String host, int port, boolean autoClose) {
+            return new PassthroughSSLSocket(s);
+        }
+
+        @Override
+        public Socket createSocket(String host, int port) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public Socket createSocket(String host, int port, InetAddress localHost, int localPort) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public Socket createSocket(InetAddress host, int port) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public Socket createSocket(InetAddress address, int port, InetAddress localAddress, int localPort) {
+            throw new UnsupportedOperationException();
+        }
+    }
+
+    private static final class PassthroughSSLSocket extends SSLSocket {
+        private final Socket delegate;
+        private SSLParameters params = new SSLParameters();
+
+        PassthroughSSLSocket(Socket delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public InputStream getInputStream() throws IOException {
+            return delegate.getInputStream();
+        }
+
+        @Override
+        public OutputStream getOutputStream() throws IOException {
+            return delegate.getOutputStream();
+        }
+
+        @Override
+        public synchronized void close() throws IOException {
+            delegate.close();
+        }
+
+        @Override
+        public void setSoTimeout(int timeout) throws java.net.SocketException {
+            delegate.setSoTimeout(timeout);
+        }
+
+        @Override
+        public SSLParameters getSSLParameters() {
+            return params;
+        }
+
+        @Override
+        public void setSSLParameters(SSLParameters params) {
+            this.params = params;
+        }
+
+        @Override
+        public void startHandshake() {
+        }
+
+        @Override
+        public String[] getSupportedCipherSuites() {
+            return new String[0];
+        }
+
+        @Override
+        public String[] getEnabledCipherSuites() {
+            return new String[0];
+        }
+
+        @Override
+        public void setEnabledCipherSuites(String[] suites) {
+        }
+
+        @Override
+        public String[] getSupportedProtocols() {
+            return new String[0];
+        }
+
+        @Override
+        public String[] getEnabledProtocols() {
+            return new String[0];
+        }
+
+        @Override
+        public void setEnabledProtocols(String[] protocols) {
+        }
+
+        @Override
+        public SSLSession getSession() {
+            return null;
+        }
+
+        @Override
+        public void addHandshakeCompletedListener(HandshakeCompletedListener listener) {
+        }
+
+        @Override
+        public void removeHandshakeCompletedListener(HandshakeCompletedListener listener) {
+        }
+
+        @Override
+        public void setUseClientMode(boolean mode) {
+        }
+
+        @Override
+        public boolean getUseClientMode() {
+            return true;
+        }
+
+        @Override
+        public void setNeedClientAuth(boolean need) {
+        }
+
+        @Override
+        public boolean getNeedClientAuth() {
+            return false;
+        }
+
+        @Override
+        public void setWantClientAuth(boolean want) {
+        }
+
+        @Override
+        public boolean getWantClientAuth() {
+            return false;
+        }
+
+        @Override
+        public void setEnableSessionCreation(boolean flag) {
+        }
+
+        @Override
+        public boolean getEnableSessionCreation() {
+            return false;
         }
     }
 

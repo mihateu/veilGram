@@ -6,11 +6,12 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonSyntaxException;
 
+import org.telegram.vpnbypass.core.util.Base64Compat;
+
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -69,7 +70,7 @@ public final class ActivationCredential {
 
         byte[] jsonBytes;
         try {
-            jsonBytes = Base64.getUrlDecoder().decode(encodedPayload);
+            jsonBytes = Base64Compat.decodeUrl(encodedPayload);
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException("Invalid base64url encoding in invite link", e);
         }
@@ -91,7 +92,7 @@ public final class ActivationCredential {
         }
         byte[] secret;
         try {
-            secret = Base64.getUrlDecoder().decode(kElem.getAsString());
+            secret = Base64Compat.decodeUrl(kElem.getAsString());
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException("Invalid base64url 'k' secret in invite", e);
         }

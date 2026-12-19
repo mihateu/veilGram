@@ -6,7 +6,6 @@ import org.telegram.vpnbypass.core.util.SafeLogger;
 
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.HttpsURLConnection;
-import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
@@ -16,6 +15,8 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -41,6 +42,7 @@ public final class CensorshipResistantFetcher {
 
     private final DoHResolver doHResolver;
     private final SSLSocketFactory sslSocketFactory;
+    private final HostnameVerifier hostnameVerifier;
 
     public CensorshipResistantFetcher() {
         this(new DoHResolver(), (SSLSocketFactory) SSLSocketFactory.getDefault());
@@ -51,14 +53,26 @@ public final class CensorshipResistantFetcher {
     }
 
     public CensorshipResistantFetcher(DoHResolver doHResolver, SSLSocketFactory sslSocketFactory) {
+        this(doHResolver, sslSocketFactory, HttpsURLConnection.getDefaultHostnameVerifier());
+    }
+
+    CensorshipResistantFetcher(
+            DoHResolver doHResolver,
+            SSLSocketFactory sslSocketFactory,
+            HostnameVerifier hostnameVerifier
+    ) {
         if (doHResolver == null) {
             throw new IllegalArgumentException("doHResolver must not be null");
         }
         if (sslSocketFactory == null) {
             throw new IllegalArgumentException("sslSocketFactory must not be null");
         }
+        if (hostnameVerifier == null) {
+            throw new IllegalArgumentException("hostnameVerifier must not be null");
+        }
         this.doHResolver = doHResolver;
         this.sslSocketFactory = sslSocketFactory;
+        this.hostnameVerifier = hostnameVerifier;
     }
 
     /**
@@ -121,7 +135,18 @@ public final class CensorshipResistantFetcher {
             }
             if ((status == 301 || status == 302 || status == 303 || status == 307 || status == 308)
                     && response.location != null && redirectCount < MAX_REDIRECTS) {
-                current = parseHttpUri(current.resolve(response.location).toString());
+                URI resolved;
+                try {
+                    resolved = current.resolve(response.location);
+                } catch (IllegalArgumentException e) {
+                    throw new IOException("Malformed redirect Location header", e);
+                }
+                URI nextUri = parseHttpUri(resolved.toString());
+                if ("https".equalsIgnoreCase(current.getScheme())
+                        && !"https".equalsIgnoreCase(nextUri.getScheme())) {
+                    throw new IOException("Refusing HTTPS to HTTP redirect downgrade");
+                }
+                current = nextUri;
                 continue;
             }
             throw new IOException("Unexpected HTTP status " + status);
@@ -174,50 +199,93 @@ public final class CensorshipResistantFetcher {
             int maxBytes
     ) throws IOException {
         Socket transportSocket = rawSocket;
+        boolean wrappedTls = false;
         if (isHttps) {
             transportSocket = wrapTlsWithSni(rawSocket, host, port, timeoutMs);
+            wrappedTls = true;
         }
 
-        String path = uri.getRawPath();
-        if (path == null || path.isEmpty()) {
-            path = "/";
+        try {
+            String path = uri.getRawPath();
+            if (path == null || path.isEmpty()) {
+                path = "/";
+            }
+            if (uri.getRawQuery() != null && !uri.getRawQuery().isEmpty()) {
+                path = path + "?" + uri.getRawQuery();
+            }
+            String hostHeader = formatHostHeader(host, port, isHttps);
+
+            String request = "GET " + path + " HTTP/1.1\r\n"
+                    + "Host: " + hostHeader + "\r\n"
+                    + "User-Agent: Telegram-VPNBypass/1.0\r\n"
+                    + "Accept: */*\r\n"
+                    + "Accept-Encoding: identity\r\n"
+                    + "Connection: close\r\n\r\n";
+
+            OutputStream out = transportSocket.getOutputStream();
+            out.write(request.getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+
+            BufferedInputStream in = new BufferedInputStream(transportSocket.getInputStream());
+            return readHttpResponse(in, maxBytes);
+        } finally {
+            if (wrappedTls) {
+                try {
+                    transportSocket.close();
+                } catch (IOException ignored) {
+                }
+            }
         }
-        if (uri.getRawQuery() != null && !uri.getRawQuery().isEmpty()) {
-            path = path + "?" + uri.getRawQuery();
-        }
-        String hostHeader = formatHostHeader(host, port, isHttps);
-
-        String request = "GET " + path + " HTTP/1.1\r\n"
-                + "Host: " + hostHeader + "\r\n"
-                + "User-Agent: Telegram-VPNBypass/1.0\r\n"
-                + "Accept: */*\r\n"
-                + "Accept-Encoding: identity\r\n"
-                + "Connection: close\r\n\r\n";
-
-        OutputStream out = transportSocket.getOutputStream();
-        out.write(request.getBytes(StandardCharsets.US_ASCII));
-        out.flush();
-
-        BufferedInputStream in = new BufferedInputStream(transportSocket.getInputStream());
-        return readHttpResponse(in, maxBytes);
     }
 
     private SSLSocket wrapTlsWithSni(Socket rawSocket, String host, int port, int timeoutMs) throws IOException {
         SSLSocket sslSocket = (SSLSocket) sslSocketFactory.createSocket(rawSocket, host, port, true);
-        sslSocket.setSoTimeout(timeoutMs);
-        SSLParameters params = sslSocket.getSSLParameters();
-        if (!IPAddress.isValid(host)) {
-            params.setServerNames(Collections.singletonList(new SNIHostName(host)));
-        }
-        params.setEndpointIdentificationAlgorithm("HTTPS");
-        sslSocket.setSSLParameters(params);
-        sslSocket.startHandshake();
+        try {
+            sslSocket.setSoTimeout(timeoutMs);
+            SSLParameters params = sslSocket.getSSLParameters();
+            configureTlsParameters(sslSocket, params, host);
+            sslSocket.setSSLParameters(params);
+            sslSocket.startHandshake();
 
-        HostnameVerifier verifier = HttpsURLConnection.getDefaultHostnameVerifier();
-        if (!verifier.verify(host, sslSocket.getSession())) {
-            throw new IOException("TLS hostname verification failed");
+            if (!hostnameVerifier.verify(host, sslSocket.getSession())) {
+                throw new IOException("TLS hostname verification failed");
+            }
+            return sslSocket;
+        } catch (IOException | RuntimeException e) {
+            try {
+                sslSocket.close();
+            } catch (IOException ignored) {
+            }
+            throw e;
         }
-        return sslSocket;
+    }
+
+    private static void configureTlsParameters(SSLSocket sslSocket, SSLParameters params, String host) {
+        // API 24+ / OpenJDK: SSLParameters#setEndpointIdentificationAlgorithm("HTTPS")
+        try {
+            Method setEndpointId = SSLParameters.class.getMethod("setEndpointIdentificationAlgorithm", String.class);
+            setEndpointId.invoke(params, "HTTPS");
+        } catch (ReflectiveOperationException | SecurityException ignored) {
+        }
+
+        if (!IPAddress.isValid(host)) {
+            // API 24+ / OpenJDK: reflective SNI host configuration via SSLParameters#setServerNames(List)
+            try {
+                Class<?> sniClass = Class.forName("javax.net.ssl." + "SNI" + "HostName");
+                Constructor<?> sniCtor = sniClass.getConstructor(String.class);
+                Object sniHostName = sniCtor.newInstance(host);
+                Method setServerNames = SSLParameters.class.getMethod("setServerNames", List.class);
+                setServerNames.invoke(params, Collections.singletonList(sniHostName));
+            } catch (ReflectiveOperationException | SecurityException ignored) {
+            }
+
+            // API 23 Conscrypt OpenSSLSocketImpl#setHostname(String)
+            try {
+                Method setHostname = sslSocket.getClass().getMethod("setHostname", String.class);
+                setHostname.invoke(sslSocket, host);
+            } catch (ReflectiveOperationException | SecurityException ignored) {
+            }
+        }
     }
 
     /**

@@ -30,11 +30,11 @@ public final class DoHResolver {
 
     private static final String TAG = "DoHResolver";
     private static final int MAX_DNS_JSON_BYTES = 64 * 1024;
-    private static final List<String> DEFAULT_ENDPOINTS = List.of(
+    private static final List<String> DEFAULT_ENDPOINTS = Collections.unmodifiableList(Arrays.asList(
             "https://1.1.1.1/dns-query",
             "https://8.8.8.8/resolve",
             "https://9.9.9.9:5053/dns-query"
-    );
+    ));
 
     private final List<String> endpoints;
 
@@ -96,7 +96,7 @@ public final class DoHResolver {
             throws IOException {
         String separator = endpoint.contains("?") ? "&" : "?";
         String queryUrl = endpoint
-                + separator + "name=" + URLEncoder.encode(host, StandardCharsets.UTF_8)
+                + separator + "name=" + URLEncoder.encode(host, "UTF-8")
                 + "&type=" + recordType;
 
         HttpURLConnection conn = (HttpURLConnection) new URL(queryUrl).openConnection();
@@ -152,12 +152,23 @@ public final class DoHResolver {
             String ipLiteral = dataElem.getAsString().trim();
             if (IPAddress.isValid(ipLiteral)) {
                 try {
-                    addresses.add(InetAddress.getByName(ipLiteral));
+                    InetAddress addr = InetAddress.getByName(ipLiteral);
+                    if (!isDisallowedDohAddress(addr)) {
+                        addresses.add(addr);
+                    }
                 } catch (UnknownHostException ignored) {
                 }
             }
         }
         return addresses;
+    }
+
+    private static boolean isDisallowedDohAddress(InetAddress addr) {
+        return addr.isLoopbackAddress()
+                || addr.isLinkLocalAddress()
+                || addr.isSiteLocalAddress()
+                || addr.isAnyLocalAddress()
+                || addr.isMulticastAddress();
     }
 
     private static byte[] readBounded(InputStream is, int maxBytes) throws IOException {

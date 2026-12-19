@@ -9,6 +9,7 @@ import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters;
 import org.bouncycastle.crypto.signers.Ed25519Signer;
 import org.junit.BeforeClass;
 import org.junit.Test;
+import org.telegram.vpnbypass.core.util.Base64Compat;
 
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
@@ -305,6 +306,42 @@ public class SignedManifestVerifierTest {
         // -301s before iat is rejected
         assertThrows(ManifestSecurityException.class, () ->
                 SignedManifestVerifier.verifyAndDecryptSlot(manifestV15Json, pubKey32, secret, 15L, iat - 301L));
+    }
+
+    @Test
+    public void base64Compat_strictStandardAndUrlSafeRoundTripAndValidation() {
+        byte[][] payloads = new byte[][]{
+                new byte[0],
+                new byte[]{0x01},
+                new byte[]{0x01, 0x02},
+                new byte[]{0x01, 0x02, 0x03},
+                new byte[]{(byte) 0xFB, (byte) 0xFF, (byte) 0xBF, 0x00, 0x7F},
+                hexToBytes(vectors.getAsJsonObject("invite_client").get("client_secret_hex").getAsString())
+        };
+        for (byte[] p : payloads) {
+            String std = Base64Compat.encode(p);
+            assertArrayEquals(p, Base64Compat.decode(std));
+            String url = Base64Compat.encodeUrlNoPad(p);
+            assertFalse(url.contains("="));
+            assertArrayEquals(p, Base64Compat.decodeUrl(url));
+        }
+
+        // Standard decode rejects URL-safe chars, whitespace, and malformed padding
+        assertThrows(IllegalArgumentException.class, () -> Base64Compat.decode(null));
+        assertThrows(IllegalArgumentException.class, () -> Base64Compat.decode("a-b_"));
+        assertThrows(IllegalArgumentException.class, () -> Base64Compat.decode("ab cd"));
+        assertThrows(IllegalArgumentException.class, () -> Base64Compat.decode("a=bc"));
+        assertThrows(IllegalArgumentException.class, () -> Base64Compat.decode("a"));
+        assertThrows(IllegalArgumentException.class, () -> Base64Compat.decode("AA="));
+        assertThrows(IllegalArgumentException.class, () -> Base64Compat.decode("A==="));
+
+        // URL-safe decode rejects standard +/ chars, whitespace, and malformed padding
+        assertThrows(IllegalArgumentException.class, () -> Base64Compat.decodeUrl(null));
+        assertThrows(IllegalArgumentException.class, () -> Base64Compat.decodeUrl("a+b/"));
+        assertThrows(IllegalArgumentException.class, () -> Base64Compat.decodeUrl("ab cd"));
+        assertThrows(IllegalArgumentException.class, () -> Base64Compat.decodeUrl("a=bc"));
+        assertThrows(IllegalArgumentException.class, () -> Base64Compat.decodeUrl("a"));
+        assertArrayEquals(new byte[]{0x00}, Base64Compat.decodeUrl("AA=="));
     }
 
     private static String buildSignedManifest(

@@ -13,11 +13,11 @@ import org.bouncycastle.crypto.params.AEADParameters;
 import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters;
 import org.bouncycastle.crypto.params.KeyParameter;
 import org.bouncycastle.crypto.signers.Ed25519Signer;
+import org.telegram.vpnbypass.core.util.Base64Compat;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -345,7 +345,7 @@ public final class SignedManifestVerifier {
 
     private static byte[] decodeBase64(String b64, String field) throws ManifestSecurityException {
         try {
-            return Base64.getDecoder().decode(b64);
+            return Base64Compat.decode(b64);
         } catch (IllegalArgumentException e) {
             throw new ManifestSecurityException("Invalid Base64 in field: " + field, e);
         }
