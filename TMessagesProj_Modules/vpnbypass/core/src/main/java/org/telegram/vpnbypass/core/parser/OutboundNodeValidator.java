@@ -1,30 +1,31 @@
 package org.telegram.vpnbypass.core.parser;
 
 import org.telegram.vpnbypass.core.model.OutboundNode;
+import org.telegram.vpnbypass.core.util.Base64Compat;
 
-import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
 /**
  * Strict security and schema validator for {@link OutboundNode} instances.
- * Rejects allowInsecure flags, invalid ports, malformed credentials, and SSRF/private target hosts.
+ * Rejects allowInsecure flags, invalid ports, malformed credentials/parameters,
+ * and SSRF/private/LAN target hosts.
  */
 public final class OutboundNodeValidator {
 
     private static final Pattern HOST_LABEL_PATTERN = Pattern.compile("^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$");
-    private static final Pattern ALL_DIGITS_PATTERN = Pattern.compile("^\\d+$");
-    private static final Pattern HEX_OR_OCTAL_IP_PATTERN = Pattern.compile("^(?:0[xX][0-9A-Fa-f]+|(?:0[0-7]+|\\d+)(?:\\.(?:0[xX][0-9A-Fa-f]+|0[0-7]+|\\d+)){0,3})$");
+    private static final Pattern TLD_PATTERN = Pattern.compile("^(?:[A-Za-z]{2,63}|xn--[A-Za-z0-9-]{2,59})$");
+    private static final Pattern HEX_OR_OCTAL_IP_PATTERN = Pattern.compile(
+            "^(?:0[xX][0-9A-Fa-f]+|0[0-7]+|\\d+)(?:\\.(?:0[xX][0-9A-Fa-f]+|0[0-7]+|\\d+)){0,3}$"
+    );
     private static final Pattern HOP_PORT_TOKEN = Pattern.compile("^(\\d{1,5})(?:-(\\d{1,5}))?$");
+    private static final Pattern REALITY_SID_PATTERN = Pattern.compile("^[0-9a-fA-F]{0,16}$");
 
     private OutboundNodeValidator() {
     }
 
     public static boolean isSafeAndValid(OutboundNode node) {
-        if (node == null) {
-            return false;
-        }
-        if (node.isAllowInsecure()) {
+        if (node == null || node.isAllowInsecure()) {
             return false;
         }
         if (isForbiddenTargetHost(node.getHost())) {
@@ -36,13 +37,31 @@ public final class OutboundNodeValidator {
         }
         if (hasControlChars(node.getSni())
                 || hasControlChars(node.getFingerprint())
+                || hasControlChars(node.getPath())
                 || hasControlChars(node.getHostHeader())
                 || hasControlChars(node.getServiceName())
-                || hasControlChars(node.getFlow())) {
+                || hasControlChars(node.getFlow())
+                || hasControlChars(node.getXhttpMode())
+                || hasControlChars(node.getRealitySpiderX())
+                || hasControlChars(node.getPinnedPeerCertSha256())
+                || hasControlChars(node.getObfsPassword())
+                || hasControlChars(node.getHopPorts())
+                || hasControlChars(node.getPreSharedKey())) {
             return false;
         }
         for (String alpnItem : node.getAlpn()) {
             if (isEmptyOrControl(alpnItem)) {
+                return false;
+            }
+        }
+        for (String addr : node.getAddresses()) {
+            if (isEmptyOrControl(addr)) {
+                return false;
+            }
+        }
+
+        if (node.getSecurity() == OutboundNode.Security.REALITY) {
+            if (!isValidRealityParams(node)) {
                 return false;
             }
         }
@@ -52,24 +71,13 @@ public final class OutboundNodeValidator {
                 if (isEmptyOrControl(node.getCredential())) {
                     return false;
                 }
-                if (node.getSecurity() == OutboundNode.Security.REALITY
-                        && isEmptyOrControl(node.getRealityPublicKey())) {
-                    return false;
-                }
-                return true;
+                return isValidVlessFlow(node);
 
             case VMESS:
-                return !isEmptyOrControl(node.getCredential()) && node.getAlterId() >= 0;
+                return !isEmptyOrControl(node.getCredential()) && node.getAlterId() == 0;
 
             case TROJAN:
-                if (isEmptyOrControl(node.getCredential())) {
-                    return false;
-                }
-                if (node.getSecurity() == OutboundNode.Security.REALITY
-                        && isEmptyOrControl(node.getRealityPublicKey())) {
-                    return false;
-                }
-                return true;
+                return !isEmptyOrControl(node.getCredential());
 
             case SHADOWSOCKS:
                 return !isEmptyOrControl(node.getCredential())
@@ -80,6 +88,12 @@ public final class OutboundNodeValidator {
                 if (isEmptyOrControl(node.getCredential())
                         || node.getSecurity() != OutboundNode.Security.TLS) {
                     return false;
+                }
+                if (!node.getObfsType().isEmpty()) {
+                    if (!"salamander".equalsIgnoreCase(node.getObfsType())
+                            || isEmptyOrControl(node.getObfsPassword())) {
+                        return false;
+                    }
                 }
                 return node.getHopPorts().isEmpty() || isValidHopPorts(node.getHopPorts());
 
@@ -120,7 +134,12 @@ public final class OutboundNodeValidator {
                 || "local".equals(lower)
                 || lower.endsWith(".localhost")
                 || lower.endsWith(".local")
-                || lower.endsWith(".localdomain")) {
+                || lower.endsWith(".localdomain")
+                || lower.endsWith(".home.arpa")
+                || lower.endsWith(".lan")
+                || lower.endsWith(".internal")
+                || lower.endsWith(".corp")
+                || lower.endsWith(".home")) {
             return true;
         }
 
@@ -141,15 +160,79 @@ public final class OutboundNodeValidator {
         return !isValidDomainName(clean);
     }
 
+    private static boolean isValidRealityParams(OutboundNode node) {
+        String sid = node.getRealityShortId();
+        if (!REALITY_SID_PATTERN.matcher(sid).matches() || (sid.length() % 2) != 0) {
+            return false;
+        }
+        return isValid32ByteBase64Key(node.getRealityPublicKey());
+    }
+
+    private static boolean isValid32ByteBase64Key(String key) {
+        if (key == null || key.isEmpty()) {
+            return false;
+        }
+        StringBuilder normalized = new StringBuilder(key.length());
+        for (int i = 0; i < key.length(); i++) {
+            char c = key.charAt(i);
+            if (Character.isWhitespace(c) || c < 0x20 || c == 0x7F) {
+                return false;
+            }
+            if (c == '-') {
+                normalized.append('+');
+            } else if (c == '_') {
+                normalized.append('/');
+            } else {
+                normalized.append(c);
+            }
+        }
+        while (normalized.length() > 0 && normalized.charAt(normalized.length() - 1) == '=') {
+            normalized.setLength(normalized.length() - 1);
+        }
+        int rem = normalized.length() % 4;
+        if (rem == 1) {
+            return false;
+        }
+        if (rem == 2) {
+            normalized.append("==");
+        } else if (rem == 3) {
+            normalized.append('=');
+        }
+        try {
+            byte[] decoded = Base64Compat.decode(normalized.toString());
+            return decoded.length == 32;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    private static boolean isValidVlessFlow(OutboundNode node) {
+        String flow = node.getFlow();
+        if (flow.isEmpty()) {
+            return true;
+        }
+        if (!"xtls-rprx-vision".equals(flow) && !"xtls-rprx-vision-udp443".equals(flow)) {
+            return false;
+        }
+        boolean validSecurity = node.getSecurity() == OutboundNode.Security.TLS
+                || node.getSecurity() == OutboundNode.Security.REALITY;
+        boolean validTransport = node.getTransport() == OutboundNode.Transport.TCP
+                || node.getTransport() == OutboundNode.Transport.XHTTP;
+        return validSecurity && validTransport;
+    }
+
     private static boolean isValidDomainName(String domain) {
         String[] labels = domain.split("\\.", -1);
+        if (labels.length < 2) {
+            return false;
+        }
         for (String label : labels) {
             if (!HOST_LABEL_PATTERN.matcher(label).matches()) {
                 return false;
             }
         }
         String tld = labels[labels.length - 1];
-        return !ALL_DIGITS_PATTERN.matcher(tld).matches();
+        return TLD_PATTERN.matcher(tld).matches();
     }
 
     private static boolean isForbiddenIpv4Bytes(byte[] addr) {
@@ -227,6 +310,29 @@ public final class OutboundNodeValidator {
                 return isForbiddenIpv4Bytes(v4);
             }
         }
+
+        // NAT64 64:ff9b::/96 (00 64 ff 9b 00 00 00 00 00 00 00 00 + IPv4)
+        if (b0 == 0x00 && b1 == 0x64
+                && (addr[2] & 0xFF) == 0xFF && (addr[3] & 0xFF) == 0x9B) {
+            boolean nat64Zeros = true;
+            for (int i = 4; i < 12; i++) {
+                if (addr[i] != 0) {
+                    nat64Zeros = false;
+                    break;
+                }
+            }
+            if (nat64Zeros) {
+                byte[] v4 = new byte[]{addr[12], addr[13], addr[14], addr[15]};
+                return isForbiddenIpv4Bytes(v4);
+            }
+        }
+
+        // 6to4 2002::/16 (20 02 + embedded IPv4 in bytes 2..5)
+        if (b0 == 0x20 && b1 == 0x02) {
+            byte[] v4 = new byte[]{addr[2], addr[3], addr[4], addr[5]};
+            return isForbiddenIpv4Bytes(v4);
+        }
+
         return false;
     }
 

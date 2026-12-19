@@ -298,7 +298,6 @@ public final class XrayConfigSynthesizer {
     private static JsonObject buildVmessSettings(OutboundNode node) {
         JsonObject user = new JsonObject();
         user.addProperty("id", node.getCredential());
-        user.addProperty("alterId", 0);
         String sec = node.getCipher().isEmpty() ? "auto" : node.getCipher();
         user.addProperty("security", sec);
 
@@ -384,25 +383,49 @@ public final class XrayConfigSynthesizer {
         JsonObject hySettings = new JsonObject();
         hySettings.addProperty("version", 2);
         hySettings.addProperty("auth", node.getCredential());
-        if (node.getUpMbps() > 0) {
-            hySettings.addProperty("up", node.getUpMbps() + " mbps");
-        }
-        if (node.getDownMbps() > 0) {
-            hySettings.addProperty("down", node.getDownMbps() + " mbps");
-        }
-        if (!node.getHopPorts().isEmpty()) {
-            JsonObject udpHop = new JsonObject();
-            udpHop.addProperty("port", node.getHopPorts());
-            udpHop.addProperty("interval", node.getHopInterval() > 0 ? node.getHopInterval() : 30);
-            hySettings.add("udphop", udpHop);
-        }
-        if ("salamander".equalsIgnoreCase(node.getObfsType()) && !node.getObfsPassword().isEmpty()) {
-            JsonObject obfs = new JsonObject();
-            obfs.addProperty("type", "salamander");
-            obfs.addProperty("password", node.getObfsPassword());
-            hySettings.add("obfs", obfs);
-        }
         stream.add("hysteriaSettings", hySettings);
+
+        boolean hasSalamander = "salamander".equalsIgnoreCase(node.getObfsType())
+                && !node.getObfsPassword().isEmpty();
+        boolean hasHop = !node.getHopPorts().isEmpty();
+        boolean hasBrutal = node.getUpMbps() > 0 || node.getDownMbps() > 0;
+        if (hasSalamander || hasHop || hasBrutal) {
+            JsonObject finalmask = new JsonObject();
+            if (hasSalamander || hasHop) {
+                JsonArray udpMasks = new JsonArray();
+                if (hasSalamander) {
+                    JsonObject salSettings = new JsonObject();
+                    salSettings.addProperty("password", node.getObfsPassword());
+                    JsonObject salMask = new JsonObject();
+                    salMask.addProperty("type", "salamander");
+                    salMask.add("settings", salSettings);
+                    udpMasks.add(salMask);
+                }
+                if (hasHop) {
+                    JsonObject hopSettings = new JsonObject();
+                    hopSettings.addProperty("mode", "intervallocal,intervalremote");
+                    hopSettings.addProperty("interval", node.getHopInterval() > 0 ? node.getHopInterval() : 30);
+                    hopSettings.addProperty("remotePorts", node.getHopPorts());
+                    JsonObject hopMask = new JsonObject();
+                    hopMask.addProperty("type", "udphop");
+                    hopMask.add("settings", hopSettings);
+                    udpMasks.add(hopMask);
+                }
+                finalmask.add("udp", udpMasks);
+            }
+            if (hasBrutal) {
+                JsonObject quicParams = new JsonObject();
+                quicParams.addProperty("congestion", "brutal");
+                if (node.getUpMbps() > 0) {
+                    quicParams.addProperty("brutalUp", node.getUpMbps() + " mbps");
+                }
+                if (node.getDownMbps() > 0) {
+                    quicParams.addProperty("brutalDown", node.getDownMbps() + " mbps");
+                }
+                finalmask.add("quicParams", quicParams);
+            }
+            stream.add("finalmask", finalmask);
+        }
         return stream;
     }
 
