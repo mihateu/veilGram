@@ -1,0 +1,354 @@
+package org.telegram.vpnbypass.core.net;
+
+import com.sun.net.httpserver.HttpServer;
+import org.junit.Test;
+import org.telegram.vpnbypass.core.security.SessionCredentials;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
+
+public class CensorshipResistantFetcherTest {
+
+    @Test
+    public void fetchBytes_mirrorFailover_succeedsOnSecondMirrorWithChunkedResponse() throws Exception {
+        byte[] expectedPayload = "{\"v\":15,\"status\":\"ok\"}".getBytes(StandardCharsets.UTF_8);
+
+        HttpServer failingMirror = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        failingMirror.createContext("/manifest.json", exchange -> {
+            byte[] err = "unavailable".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(503, err.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(err);
+            }
+        });
+        failingMirror.start();
+
+        HttpServer healthyMirror = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        healthyMirror.createContext("/manifest.json", exchange -> {
+            // 0 forces chunked transfer encoding on HttpServer
+            exchange.sendResponseHeaders(200, 0);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(expectedPayload);
+            }
+        });
+        healthyMirror.start();
+
+        try {
+            String url1 = "http://127.0.0.1:" + failingMirror.getAddress().getPort() + "/manifest.json";
+            String url2 = "http://127.0.0.1:" + healthyMirror.getAddress().getPort() + "/manifest.json";
+
+            CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher();
+            byte[] actual = fetcher.fetchBytes(List.of(url1, url2), null, 3000, 2 * 1024 * 1024);
+            assertArrayEquals(expectedPayload, actual);
+        } finally {
+            failingMirror.stop(0);
+            healthyMirror.stop(0);
+        }
+    }
+
+    @Test
+    public void fetchBytes_rejectsPayloadOver2Mb() throws Exception {
+        int oversizedLen = (2 * 1024 * 1024) + 64;
+        byte[] oversized = new byte[oversizedLen];
+        Arrays.fill(oversized, (byte) 'A');
+
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/huge.json", exchange -> {
+            exchange.sendResponseHeaders(200, oversized.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(oversized);
+            }
+        });
+        server.createContext("/huge-chunked.json", exchange -> {
+            exchange.sendResponseHeaders(200, 0);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(oversized);
+            }
+        });
+        server.start();
+
+        try {
+            CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher();
+            String urlContentLength = "http://127.0.0.1:" + server.getAddress().getPort() + "/huge.json";
+            String urlChunked = "http://127.0.0.1:" + server.getAddress().getPort() + "/huge-chunked.json";
+
+            assertThrows(IOException.class, () ->
+                    fetcher.fetchBytes(List.of(urlContentLength), null, 5000, 2 * 1024 * 1024));
+            // Even if caller requests > 2MB, the 2MB hard cap must still reject it
+            assertThrows(IOException.class, () ->
+                    fetcher.fetchBytes(List.of(urlChunked), null, 5000, 4 * 1024 * 1024));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    public void fetchBytes_socks5ProxyFirst_authenticatesAndFallsBackWhenProxyUnavailable() throws Exception {
+        byte[] expected = "proxied-manifest-body".getBytes(StandardCharsets.UTF_8);
+
+        HttpServer target = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        target.createContext("/sub", exchange -> {
+            exchange.sendResponseHeaders(200, expected.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(expected);
+            }
+        });
+        target.start();
+
+        AtomicBoolean authSucceeded = new AtomicBoolean(false);
+        AtomicInteger proxyHits = new AtomicInteger(0);
+        ExecutorService executor = Executors.newCachedThreadPool();
+
+        try (ServerSocket socksListener = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))) {
+            int socksPort = socksListener.getLocalPort();
+            SessionCredentials validCreds = SessionCredentials.of(socksPort, 0, "tguser_test", "tgpass_secret_123");
+
+            Thread acceptThread = new Thread(() -> {
+                while (!socksListener.isClosed()) {
+                    try {
+                        Socket client = socksListener.accept();
+                        proxyHits.incrementAndGet();
+                        executor.submit(() -> handleSocks5(client, validCreds, authSucceeded));
+                    } catch (IOException ignored) {
+                        break;
+                    }
+                }
+            });
+            acceptThread.setDaemon(true);
+            acceptThread.start();
+
+            String targetUrl = "http://127.0.0.1:" + target.getAddress().getPort() + "/sub";
+            CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher();
+
+            // 1. Valid SOCKS5 proxy -> routes through authenticated proxy
+            byte[] viaProxy = fetcher.fetchBytes(List.of(targetUrl), validCreds, 3000, 1024 * 1024);
+            assertArrayEquals(expected, viaProxy);
+            assertTrue("SOCKS5 proxy must be tried first", proxyHits.get() >= 1);
+            assertTrue("SOCKS5 username/password auth must succeed", authSucceeded.get());
+
+            // 2. Wrong proxy credentials -> proxy rejects auth -> falls back to direct HTTP
+            authSucceeded.set(false);
+            SessionCredentials wrongCreds = SessionCredentials.of(socksPort, 0, "tguser_test", "wrong_password");
+            byte[] fallbackAfterAuthFail = fetcher.fetchBytes(List.of(targetUrl), wrongCreds, 3000, 1024 * 1024);
+            assertArrayEquals(expected, fallbackAfterAuthFail);
+            assertFalse(authSucceeded.get());
+
+            // 3. Closed proxy port -> falls back to direct HTTP
+            socksListener.close();
+            byte[] fallbackAfterClose = fetcher.fetchBytes(List.of(targetUrl), validCreds, 3000, 1024 * 1024);
+            assertArrayEquals(expected, fallbackAfterClose);
+        } finally {
+            target.stop(0);
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    public void dohResolver_resolvesLiteralsAndMockDohJson() throws Exception {
+        HttpServer dohServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        dohServer.createContext("/dns-query", exchange -> {
+            String accept = exchange.getRequestHeaders().getFirst("Accept");
+            assertEquals("application/dns-json", accept);
+            byte[] body = ("{\"Status\":0,\"Answer\":[{\"name\":\"mirror.example.invalid.\",\"type\":1,\"TTL\":60,\"data\":\"127.0.0.1\"}]}")
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/dns-json");
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+        dohServer.start();
+
+        try {
+            String endpoint = "http://127.0.0.1:" + dohServer.getAddress().getPort() + "/dns-query";
+            DoHResolver resolver = new DoHResolver(List.of(endpoint));
+
+            List<InetAddress> resolved = resolver.resolve("mirror.example.invalid", 3000);
+            assertEquals(1, resolved.size());
+            assertEquals("127.0.0.1", resolved.get(0).getHostAddress());
+
+            List<InetAddress> literal = resolver.resolve("127.0.0.1", 1000);
+            assertEquals(1, literal.size());
+            assertEquals("127.0.0.1", literal.get(0).getHostAddress());
+        } finally {
+            dohServer.stop(0);
+        }
+    }
+
+    @Test
+    public void fetchBytes_directHttpsViaDoh_preservesSniInTlsClientHello() throws Exception {
+        HttpServer dohServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        dohServer.createContext("/dns-query", exchange -> {
+            byte[] body = ("{\"Status\":0,\"Answer\":[{\"name\":\"mirror.example.invalid.\",\"type\":1,\"TTL\":60,\"data\":\"127.0.0.1\"}]}")
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+        dohServer.start();
+
+        byte[] capturedClientHello = new byte[2048];
+        AtomicInteger capturedLen = new AtomicInteger(0);
+        CountDownLatch helloReceived = new CountDownLatch(1);
+
+        try (ServerSocket tlsSink = new ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))) {
+            Thread listener = new Thread(() -> {
+                try (Socket s = tlsSink.accept()) {
+                    s.setSoTimeout(2000);
+                    int n = s.getInputStream().read(capturedClientHello);
+                    if (n > 0) {
+                        capturedLen.set(n);
+                    }
+                    helloReceived.countDown();
+                } catch (IOException ignored) {
+                    helloReceived.countDown();
+                }
+            });
+            listener.setDaemon(true);
+            listener.start();
+
+            String dohEndpoint = "http://127.0.0.1:" + dohServer.getAddress().getPort() + "/dns-query";
+            CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher(new DoHResolver(List.of(dohEndpoint)));
+            String httpsUrl = "https://mirror.example.invalid:" + tlsSink.getLocalPort() + "/manifest.json";
+
+            // Expect IOException because tlsSink closes after reading ClientHello
+            assertThrows(IOException.class, () ->
+                    fetcher.fetchBytes(List.of(httpsUrl), null, 3000, 1024 * 1024));
+
+            assertTrue(helloReceived.await(3, TimeUnit.SECONDS));
+            int len = capturedLen.get();
+            assertTrue("Expected TLS ClientHello bytes", len > 5);
+            assertEquals("Expected TLS Handshake record (0x16)", 0x16, capturedClientHello[0] & 0xFF);
+            String helloAscii = new String(capturedClientHello, 0, len, StandardCharsets.ISO_8859_1);
+            assertTrue("TLS ClientHello must preserve SNI hostname", helloAscii.contains("mirror.example.invalid"));
+        } finally {
+            dohServer.stop(0);
+        }
+    }
+
+    private static void handleSocks5(Socket client, SessionCredentials expected, AtomicBoolean authSucceeded) {
+        try (Socket c = client) {
+            InputStream in = c.getInputStream();
+            OutputStream out = c.getOutputStream();
+
+            int ver = in.read();
+            int nMethods = in.read();
+            if (ver != 0x05 || nMethods <= 0) {
+                return;
+            }
+            byte[] methods = in.readNBytes(nMethods);
+            boolean supportsUserPass = false;
+            for (byte m : methods) {
+                if (m == 0x02) {
+                    supportsUserPass = true;
+                }
+            }
+            if (!supportsUserPass) {
+                out.write(new byte[]{0x05, (byte) 0xFF});
+                out.flush();
+                return;
+            }
+            out.write(new byte[]{0x05, 0x02});
+            out.flush();
+
+            // RFC 1929 sub-negotiation
+            int authVer = in.read();
+            int uLen = in.read();
+            String user = new String(in.readNBytes(uLen), StandardCharsets.UTF_8);
+            int pLen = in.read();
+            String pass = new String(in.readNBytes(pLen), StandardCharsets.UTF_8);
+            if (authVer != 0x01 || !expected.getUsername().equals(user) || !expected.getPassword().equals(pass)) {
+                out.write(new byte[]{0x01, 0x01});
+                out.flush();
+                return;
+            }
+            authSucceeded.set(true);
+            out.write(new byte[]{0x01, 0x00});
+            out.flush();
+
+            // RFC 1928 CONNECT request
+            byte[] hdr = in.readNBytes(4);
+            if (hdr.length < 4 || hdr[0] != 0x05 || hdr[1] != 0x01) {
+                return;
+            }
+            String destHost;
+            int atyp = hdr[3] & 0xFF;
+            if (atyp == 0x01) {
+                destHost = InetAddress.getByAddress(in.readNBytes(4)).getHostAddress();
+            } else if (atyp == 0x03) {
+                int len = in.read();
+                destHost = new String(in.readNBytes(len), StandardCharsets.UTF_8);
+            } else if (atyp == 0x04) {
+                destHost = InetAddress.getByAddress(in.readNBytes(16)).getHostAddress();
+            } else {
+                return;
+            }
+            byte[] portBytes = in.readNBytes(2);
+            int destPort = ((portBytes[0] & 0xFF) << 8) | (portBytes[1] & 0xFF);
+
+            try (Socket upstream = new Socket(destHost, destPort)) {
+                out.write(new byte[]{0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0});
+                out.flush();
+
+                CountDownLatch done = new CountDownLatch(2);
+                Thread t1 = new Thread(() -> pipe(in, getOutput(upstream), done));
+                Thread t2 = new Thread(() -> pipe(getInput(upstream), out, done));
+                t1.start();
+                t2.start();
+                done.await(5, TimeUnit.SECONDS);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static InputStream getInput(Socket s) {
+        try {
+            return s.getInputStream();
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    private static OutputStream getOutput(Socket s) {
+        try {
+            return s.getOutputStream();
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    private static void pipe(InputStream in, OutputStream out, CountDownLatch done) {
+        try {
+            byte[] buf = new byte[4096];
+            int r;
+            while ((r = in.read(buf)) != -1) {
+                out.write(buf, 0, r);
+                out.flush();
+            }
+        } catch (IOException ignored) {
+        } finally {
+            done.countDown();
+        }
+    }
+}

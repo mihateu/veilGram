@@ -1,0 +1,572 @@
+package org.telegram.vpnbypass.core.net;
+
+import org.bouncycastle.util.IPAddress;
+import org.telegram.vpnbypass.core.security.SessionCredentials;
+import org.telegram.vpnbypass.core.util.SafeLogger;
+
+import javax.net.ssl.HostnameVerifier;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SNIHostName;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Fetches manifest or subscription bytes with proxy-first routing through an authenticated
+ * loopback SOCKS5 proxy, falling back to direct HTTP(S) across mirrors using {@link DoHResolver}
+ * and SNI-preserving TLS.
+ */
+public final class CensorshipResistantFetcher {
+
+    public static final int MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
+    private static final String TAG = "CensorshipResistantFetcher";
+    private static final int MAX_REDIRECTS = 3;
+    private static final int MAX_HEADER_BYTES = 32 * 1024;
+
+    private final DoHResolver doHResolver;
+    private final SSLSocketFactory sslSocketFactory;
+
+    public CensorshipResistantFetcher() {
+        this(new DoHResolver(), (SSLSocketFactory) SSLSocketFactory.getDefault());
+    }
+
+    public CensorshipResistantFetcher(DoHResolver doHResolver) {
+        this(doHResolver, (SSLSocketFactory) SSLSocketFactory.getDefault());
+    }
+
+    public CensorshipResistantFetcher(DoHResolver doHResolver, SSLSocketFactory sslSocketFactory) {
+        if (doHResolver == null) {
+            throw new IllegalArgumentException("doHResolver must not be null");
+        }
+        if (sslSocketFactory == null) {
+            throw new IllegalArgumentException("sslSocketFactory must not be null");
+        }
+        this.doHResolver = doHResolver;
+        this.sslSocketFactory = sslSocketFactory;
+    }
+
+    /**
+     * Fetches bytes from the first succeeding URL in {@code candidateUrls}.
+     * When {@code activeLocalProxy} is non-null, attempts authenticated SOCKS5 proxy routing first,
+     * then falls back to direct DoH-backed fetches across all candidate URLs.
+     */
+    public byte[] fetchBytes(
+            List<String> candidateUrls,
+            SessionCredentials activeLocalProxy,
+            int timeoutMs,
+            int maxBytes
+    ) throws IOException {
+        if (candidateUrls == null || candidateUrls.isEmpty()) {
+            throw new IllegalArgumentException("candidateUrls must not be empty");
+        }
+        if (maxBytes <= 0) {
+            throw new IllegalArgumentException("maxBytes must be positive");
+        }
+
+        int effectiveMaxBytes = Math.min(maxBytes, MAX_PAYLOAD_BYTES);
+        int effectiveTimeoutMs = timeoutMs > 0 ? timeoutMs : 10_000;
+        IOException lastFailure = null;
+
+        if (activeLocalProxy != null) {
+            for (String url : candidateUrls) {
+                try {
+                    return fetchWithRedirects(url, activeLocalProxy, effectiveTimeoutMs, effectiveMaxBytes);
+                } catch (IOException e) {
+                    lastFailure = e;
+                    SafeLogger.warn(TAG, "Proxy fetch failed, trying next candidate: " + e.getMessage());
+                }
+            }
+        }
+
+        for (String url : candidateUrls) {
+            try {
+                return fetchWithRedirects(url, null, effectiveTimeoutMs, effectiveMaxBytes);
+            } catch (IOException e) {
+                lastFailure = e;
+                SafeLogger.warn(TAG, "Direct fetch failed, trying next candidate: " + e.getMessage());
+            }
+        }
+
+        throw new IOException("All fetch attempts failed", lastFailure);
+    }
+
+    private byte[] fetchWithRedirects(
+            String rawUrl,
+            SessionCredentials proxy,
+            int timeoutMs,
+            int maxBytes
+    ) throws IOException {
+        URI current = parseHttpUri(rawUrl);
+        for (int redirectCount = 0; redirectCount <= MAX_REDIRECTS; redirectCount++) {
+            HttpResponse response = executeSingleHttpGet(current, proxy, timeoutMs, maxBytes);
+            int status = response.statusCode;
+            if (status >= 200 && status < 300) {
+                return response.body;
+            }
+            if ((status == 301 || status == 302 || status == 303 || status == 307 || status == 308)
+                    && response.location != null && redirectCount < MAX_REDIRECTS) {
+                current = parseHttpUri(current.resolve(response.location).toString());
+                continue;
+            }
+            throw new IOException("Unexpected HTTP status " + status);
+        }
+        throw new IOException("Too many redirects");
+    }
+
+    private HttpResponse executeSingleHttpGet(
+            URI uri,
+            SessionCredentials proxy,
+            int timeoutMs,
+            int maxBytes
+    ) throws IOException {
+        String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
+        boolean isHttps = "https".equals(scheme);
+        String host = extractHost(uri);
+        int port = uri.getPort() > 0 ? uri.getPort() : (isHttps ? 443 : 80);
+
+        if (proxy != null) {
+            try (Socket socket = connectViaSocks5(proxy, host, port, timeoutMs)) {
+                return performHttpOverSocket(socket, uri, host, port, isHttps, timeoutMs, maxBytes);
+            }
+        }
+
+        List<InetAddress> addresses = doHResolver.resolve(host, timeoutMs);
+        if (addresses.isEmpty()) {
+            addresses = Arrays.asList(InetAddress.getAllByName(host));
+        }
+
+        IOException lastError = null;
+        for (InetAddress address : addresses) {
+            try (Socket rawSocket = new Socket()) {
+                rawSocket.connect(new InetSocketAddress(address, port), timeoutMs);
+                rawSocket.setSoTimeout(timeoutMs);
+                return performHttpOverSocket(rawSocket, uri, host, port, isHttps, timeoutMs, maxBytes);
+            } catch (IOException e) {
+                lastError = e;
+            }
+        }
+        throw lastError != null ? lastError : new IOException("No resolved addresses for host");
+    }
+
+    private HttpResponse performHttpOverSocket(
+            Socket rawSocket,
+            URI uri,
+            String host,
+            int port,
+            boolean isHttps,
+            int timeoutMs,
+            int maxBytes
+    ) throws IOException {
+        Socket transportSocket = rawSocket;
+        if (isHttps) {
+            transportSocket = wrapTlsWithSni(rawSocket, host, port, timeoutMs);
+        }
+
+        String path = uri.getRawPath();
+        if (path == null || path.isEmpty()) {
+            path = "/";
+        }
+        if (uri.getRawQuery() != null && !uri.getRawQuery().isEmpty()) {
+            path = path + "?" + uri.getRawQuery();
+        }
+        String hostHeader = formatHostHeader(host, port, isHttps);
+
+        String request = "GET " + path + " HTTP/1.1\r\n"
+                + "Host: " + hostHeader + "\r\n"
+                + "User-Agent: Telegram-VPNBypass/1.0\r\n"
+                + "Accept: */*\r\n"
+                + "Accept-Encoding: identity\r\n"
+                + "Connection: close\r\n\r\n";
+
+        OutputStream out = transportSocket.getOutputStream();
+        out.write(request.getBytes(StandardCharsets.US_ASCII));
+        out.flush();
+
+        BufferedInputStream in = new BufferedInputStream(transportSocket.getInputStream());
+        return readHttpResponse(in, maxBytes);
+    }
+
+    private SSLSocket wrapTlsWithSni(Socket rawSocket, String host, int port, int timeoutMs) throws IOException {
+        SSLSocket sslSocket = (SSLSocket) sslSocketFactory.createSocket(rawSocket, host, port, true);
+        sslSocket.setSoTimeout(timeoutMs);
+        SSLParameters params = sslSocket.getSSLParameters();
+        if (!IPAddress.isValid(host)) {
+            params.setServerNames(Collections.singletonList(new SNIHostName(host)));
+        }
+        params.setEndpointIdentificationAlgorithm("HTTPS");
+        sslSocket.setSSLParameters(params);
+        sslSocket.startHandshake();
+
+        HostnameVerifier verifier = HttpsURLConnection.getDefaultHostnameVerifier();
+        if (!verifier.verify(host, sslSocket.getSession())) {
+            throw new IOException("TLS hostname verification failed");
+        }
+        return sslSocket;
+    }
+
+    /**
+     * Minimal thread-safe RFC 1928 + RFC 1929 (username/password auth 0x01) SOCKS5 connector.
+     */
+    private static Socket connectViaSocks5(
+            SessionCredentials proxy,
+            String targetHost,
+            int targetPort,
+            int timeoutMs
+    ) throws IOException {
+        Socket socket = new Socket();
+        try {
+            socket.connect(new InetSocketAddress(proxy.getHost(), proxy.getSocksPort()), timeoutMs);
+            socket.setSoTimeout(timeoutMs);
+
+            InputStream in = socket.getInputStream();
+            OutputStream out = socket.getOutputStream();
+
+            // Greeting: VER=5, NMETHODS=1, METHOD=0x02 (USERNAME/PASSWORD)
+            out.write(new byte[]{0x05, 0x01, 0x02});
+            out.flush();
+
+            byte[] methodChoice = readExact(in, 2);
+            if (methodChoice[0] != 0x05 || methodChoice[1] != 0x02) {
+                throw new IOException("SOCKS5 proxy rejected username/password auth method");
+            }
+
+            // RFC 1929 sub-negotiation
+            byte[] userBytes = proxy.getUsername().getBytes(StandardCharsets.UTF_8);
+            byte[] passBytes = proxy.getPassword().getBytes(StandardCharsets.UTF_8);
+            if (userBytes.length > 255 || passBytes.length > 255) {
+                throw new IOException("SOCKS5 credential exceeds 255 bytes");
+            }
+            ByteArrayOutputStream authReq = new ByteArrayOutputStream(3 + userBytes.length + passBytes.length);
+            authReq.write(0x01);
+            authReq.write(userBytes.length);
+            authReq.write(userBytes);
+            authReq.write(passBytes.length);
+            authReq.write(passBytes);
+            out.write(authReq.toByteArray());
+            out.flush();
+
+            byte[] authResp = readExact(in, 2);
+            if (authResp[0] != 0x01 || authResp[1] != 0x00) {
+                throw new IOException("SOCKS5 authentication failed");
+            }
+
+            // RFC 1928 CONNECT request
+            ByteArrayOutputStream connectReq = new ByteArrayOutputStream();
+            connectReq.write(0x05); // VER
+            connectReq.write(0x01); // CMD = CONNECT
+            connectReq.write(0x00); // RSV
+            if (IPAddress.isValid(targetHost)) {
+                byte[] addrBytes = InetAddress.getByName(targetHost).getAddress();
+                connectReq.write(addrBytes.length == 4 ? 0x01 : 0x04);
+                connectReq.write(addrBytes);
+            } else {
+                byte[] hostBytes = targetHost.getBytes(StandardCharsets.UTF_8);
+                if (hostBytes.length > 255) {
+                    throw new IOException("Target hostname exceeds 255 bytes");
+                }
+                connectReq.write(0x03);
+                connectReq.write(hostBytes.length);
+                connectReq.write(hostBytes);
+            }
+            connectReq.write((targetPort >>> 8) & 0xFF);
+            connectReq.write(targetPort & 0xFF);
+            out.write(connectReq.toByteArray());
+            out.flush();
+
+            byte[] replyHeader = readExact(in, 4);
+            if (replyHeader[0] != 0x05 || replyHeader[1] != 0x00) {
+                throw new IOException("SOCKS5 CONNECT failed with reply code " + (replyHeader[1] & 0xFF));
+            }
+            int atyp = replyHeader[3] & 0xFF;
+            if (atyp == 0x01) {
+                readExact(in, 4 + 2);
+            } else if (atyp == 0x04) {
+                readExact(in, 16 + 2);
+            } else if (atyp == 0x03) {
+                int len = in.read();
+                if (len < 0) {
+                    throw new EOFException("Unexpected EOF reading SOCKS5 bound domain length");
+                }
+                readExact(in, len + 2);
+            } else {
+                throw new IOException("Unsupported SOCKS5 reply ATYP: " + atyp);
+            }
+            return socket;
+        } catch (IOException e) {
+            try {
+                socket.close();
+            } catch (IOException ignored) {
+            }
+            throw e;
+        }
+    }
+
+    private static HttpResponse readHttpResponse(InputStream in, int maxBytes) throws IOException {
+        String statusLine = readLine(in, MAX_HEADER_BYTES);
+        if (statusLine == null || !statusLine.startsWith("HTTP/")) {
+            throw new IOException("Invalid HTTP status line");
+        }
+        String[] parts = statusLine.split(" ", 3);
+        if (parts.length < 2) {
+            throw new IOException("Malformed HTTP status line");
+        }
+        int statusCode;
+        try {
+            statusCode = Integer.parseInt(parts[1].trim());
+        } catch (NumberFormatException e) {
+            throw new IOException("Invalid HTTP status code", e);
+        }
+
+        long contentLength = -1;
+        boolean chunked = false;
+        String location = null;
+        int totalHeaderBytes = statusLine.length();
+
+        while (true) {
+            String line = readLine(in, MAX_HEADER_BYTES - totalHeaderBytes);
+            if (line == null) {
+                throw new EOFException("Unexpected EOF in HTTP headers");
+            }
+            totalHeaderBytes += line.length() + 2;
+            if (line.isEmpty()) {
+                break;
+            }
+            int colon = line.indexOf(':');
+            if (colon <= 0) {
+                continue;
+            }
+            String name = line.substring(0, colon).trim().toLowerCase(Locale.ROOT);
+            String value = line.substring(colon + 1).trim();
+            if ("content-length".equals(name)) {
+                try {
+                    contentLength = Long.parseLong(value);
+                } catch (NumberFormatException ignored) {
+                }
+            } else if ("transfer-encoding".equals(name)) {
+                if (value.toLowerCase(Locale.ROOT).contains("chunked")) {
+                    chunked = true;
+                }
+            } else if ("location".equals(name)) {
+                location = value;
+            }
+        }
+
+        if (contentLength > maxBytes) {
+            throw new IOException("Response Content-Length exceeds maxBytes limit (" + contentLength + " > " + maxBytes + ")");
+        }
+
+        byte[] body;
+        if (chunked) {
+            body = readChunkedBody(in, maxBytes);
+        } else if (contentLength >= 0) {
+            body = readFixedBody(in, (int) contentLength, maxBytes);
+        } else {
+            body = readUntilEof(in, maxBytes);
+        }
+
+        return new HttpResponse(statusCode, location, body);
+    }
+
+    private static byte[] readChunkedBody(InputStream in, int maxBytes) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        while (true) {
+            String sizeLine = readLine(in, 4096);
+            if (sizeLine == null) {
+                throw new EOFException("Unexpected EOF reading chunk size");
+            }
+            int semi = sizeLine.indexOf(';');
+            String hex = (semi >= 0 ? sizeLine.substring(0, semi) : sizeLine).trim();
+            int chunkSize;
+            try {
+                chunkSize = Integer.parseInt(hex, 16);
+            } catch (NumberFormatException e) {
+                throw new IOException("Invalid HTTP chunk size: " + hex, e);
+            }
+            if (chunkSize < 0) {
+                throw new IOException("Negative HTTP chunk size");
+            }
+            if (chunkSize == 0) {
+                // Consume trailing headers up to empty line
+                while (true) {
+                    String trailer = readLine(in, 4096);
+                    if (trailer == null || trailer.isEmpty()) {
+                        break;
+                    }
+                }
+                return out.toByteArray();
+            }
+            if ((long) out.size() + chunkSize > maxBytes) {
+                throw new IOException("Chunked response exceeds maxBytes limit (" + maxBytes + ")");
+            }
+            byte[] buf = new byte[Math.min(chunkSize, 8192)];
+            int remaining = chunkSize;
+            while (remaining > 0) {
+                int toRead = Math.min(remaining, buf.length);
+                int r = in.read(buf, 0, toRead);
+                if (r < 0) {
+                    throw new EOFException("Unexpected EOF inside HTTP chunk");
+                }
+                out.write(buf, 0, r);
+                remaining -= r;
+            }
+            // Consume CRLF after chunk data
+            String crlf = readLine(in, 64);
+            if (crlf == null || !crlf.isEmpty()) {
+                throw new IOException("Missing CRLF after HTTP chunk");
+            }
+        }
+    }
+
+    private static byte[] readFixedBody(InputStream in, int length, int maxBytes) throws IOException {
+        if (length > maxBytes) {
+            throw new IOException("Response exceeds maxBytes limit");
+        }
+        byte[] out = new byte[length];
+        int offset = 0;
+        while (offset < length) {
+            int r = in.read(out, offset, length - offset);
+            if (r < 0) {
+                throw new EOFException("Truncated HTTP body");
+            }
+            offset += r;
+        }
+        return out;
+    }
+
+    private static byte[] readUntilEof(InputStream in, int maxBytes) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int r;
+        while ((r = in.read(buf)) != -1) {
+            if ((long) out.size() + r > maxBytes) {
+                throw new IOException("Response exceeds maxBytes limit (" + maxBytes + ")");
+            }
+            out.write(buf, 0, r);
+        }
+        return out.toByteArray();
+    }
+
+    private static String readLine(InputStream in, int maxLen) throws IOException {
+        ByteArrayOutputStream line = new ByteArrayOutputStream();
+        int prev = -1;
+        while (true) {
+            int b = in.read();
+            if (b == -1) {
+                if (line.size() == 0) {
+                    return null;
+                }
+                break;
+            }
+            if (b == '\n') {
+                byte[] bytes = line.toByteArray();
+                int len = (prev == '\r' && bytes.length > 0) ? bytes.length - 1 : bytes.length;
+                return new String(bytes, 0, len, StandardCharsets.US_ASCII);
+            }
+            if (line.size() >= maxLen) {
+                throw new IOException("HTTP line exceeded maximum length");
+            }
+            line.write(b);
+            prev = b;
+        }
+        return new String(line.toByteArray(), StandardCharsets.US_ASCII);
+    }
+
+    private static byte[] readExact(InputStream in, int len) throws IOException {
+        byte[] buf = new byte[len];
+        int offset = 0;
+        while (offset < len) {
+            int r = in.read(buf, offset, len - offset);
+            if (r < 0) {
+                throw new EOFException("Unexpected EOF");
+            }
+            offset += r;
+        }
+        return buf;
+    }
+
+    private static URI parseHttpUri(String rawUrl) throws IOException {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) {
+            throw new IOException("URL must not be empty");
+        }
+        URI uri;
+        try {
+            uri = new URI(rawUrl.trim());
+        } catch (URISyntaxException e) {
+            throw new IOException("Invalid URL syntax", e);
+        }
+        String scheme = uri.getScheme();
+        if (scheme == null || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))) {
+            throw new IOException("Unsupported URL scheme");
+        }
+        extractHost(uri);
+        return uri;
+    }
+
+    private static String extractHost(URI uri) throws IOException {
+        String host = uri.getHost();
+        if (host != null && !host.isEmpty()) {
+            return stripIpv6Brackets(host);
+        }
+        String authority = uri.getRawAuthority();
+        if (authority == null || authority.isEmpty()) {
+            throw new IOException("URL missing host");
+        }
+        int at = authority.lastIndexOf('@');
+        String hostPort = at >= 0 ? authority.substring(at + 1) : authority;
+        if (hostPort.startsWith("[")) {
+            int close = hostPort.indexOf(']');
+            if (close > 1) {
+                return hostPort.substring(1, close);
+            }
+        }
+        int colon = hostPort.indexOf(':');
+        String extracted = colon >= 0 ? hostPort.substring(0, colon) : hostPort;
+        if (extracted.isEmpty()) {
+            throw new IOException("URL missing host");
+        }
+        return extracted;
+    }
+
+    private static String stripIpv6Brackets(String host) {
+        if (host.startsWith("[") && host.endsWith("]") && host.length() > 2) {
+            return host.substring(1, host.length() - 1);
+        }
+        return host;
+    }
+
+    private static String formatHostHeader(String host, int port, boolean isHttps) {
+        String formattedHost = host.contains(":") ? "[" + host + "]" : host;
+        if ((isHttps && port == 443) || (!isHttps && port == 80)) {
+            return formattedHost;
+        }
+        return formattedHost + ":" + port;
+    }
+
+    private static final class HttpResponse {
+        final int statusCode;
+        final String location;
+        final byte[] body;
+
+        HttpResponse(int statusCode, String location, byte[] body) {
+            this.statusCode = statusCode;
+            this.location = location;
+            this.body = body;
+        }
+    }
+}
