@@ -360,4 +360,88 @@ public class TwoStageNodeSelectorTest {
         assertTrue("Expected max concurrent <= 8, was " + maxObservedThreads.get(), maxObservedThreads.get() <= 8);
         assertTrue("Expected concurrent Phase 1 execution (>1), was " + maxObservedThreads.get(), maxObservedThreads.get() > 1);
     }
+
+    @Test
+    public void selectBestNode_deadTcpRemovedOrBlockedCurrentActiveNode_failsOverWithoutStaleHysteresis() {
+        final OutboundNode current = makeNode("Current", "203.0.113.1", 443, true);
+        final OutboundNode backup = makeNode("Backup", "203.0.113.2", 443, true);
+
+        // 1. Current node dies at TCP level in Phase 1 (<= 0): must fail over to Backup even though
+        //    cached RTT was 25ms and Backup is 65ms.
+        TwoStageNodeSelector tcpDeadSelector = new TwoStageNodeSelector(
+                new TcpRttProber() {
+                    @Override
+                    public long measureRttMs(OutboundNode node, int timeoutMs) {
+                        return node.equals(current) ? -1L : 30L;
+                    }
+                },
+                new MultiCandidateVerifier() {
+                    @Override
+                    public Map<String, TunnelCheckResult> verifyCandidates(List<OutboundNode> topCandidates, int timeoutMs) {
+                        Map<String, TunnelCheckResult> map = new HashMap<>();
+                        for (OutboundNode n : topCandidates) {
+                            map.put(n.getId(), new TunnelCheckResult(65L, true));
+                        }
+                        return map;
+                    }
+                }
+        );
+        SelectionOutcome tcpDeadOutcome = tcpDeadSelector.selectBestNode(
+                Arrays.asList(current, backup), "wifi:r1", current, 25L, false, 1000L);
+        assertEquals(backup, tcpDeadOutcome.selectedNode);
+        assertTrue(tcpDeadOutcome.switchedFromCurrent);
+        assertEquals(65L, tcpDeadOutcome.mtprotoRttMs);
+
+        // 2. Current node was removed from allNodes after subscription refresh: must switch to remaining node
+        TwoStageNodeSelector removedSelector = new TwoStageNodeSelector(
+                new TcpRttProber() {
+                    @Override
+                    public long measureRttMs(OutboundNode node, int timeoutMs) {
+                        return 20L;
+                    }
+                },
+                new MultiCandidateVerifier() {
+                    @Override
+                    public Map<String, TunnelCheckResult> verifyCandidates(List<OutboundNode> topCandidates, int timeoutMs) {
+                        Map<String, TunnelCheckResult> map = new HashMap<>();
+                        for (OutboundNode n : topCandidates) {
+                            map.put(n.getId(), new TunnelCheckResult(65L, true));
+                        }
+                        return map;
+                    }
+                }
+        );
+        SelectionOutcome removedOutcome = removedSelector.selectBestNode(
+                Collections.singletonList(backup), "wifi:r1", current, 25L, false, 1000L);
+        assertEquals(backup, removedOutcome.selectedNode);
+        assertTrue(removedOutcome.switchedFromCurrent);
+
+        // 3. All nodes (including currentActiveNode) are blocked in negative cache -> must return null
+        TwoStageNodeSelector allBlockedSelector = new TwoStageNodeSelector(
+                new TcpRttProber() {
+                    @Override
+                    public long measureRttMs(OutboundNode node, int timeoutMs) {
+                        return 20L;
+                    }
+                },
+                new MultiCandidateVerifier() {
+                    @Override
+                    public Map<String, TunnelCheckResult> verifyCandidates(List<OutboundNode> topCandidates, int timeoutMs) {
+                        Map<String, TunnelCheckResult> map = new HashMap<>();
+                        for (OutboundNode n : topCandidates) {
+                            map.put(n.getId(), new TunnelCheckResult(-1L, false));
+                        }
+                        return map;
+                    }
+                }
+        );
+        // First run blocks all nodes on wifi:r1
+        SelectionOutcome initialFail = allBlockedSelector.selectBestNode(
+                Arrays.asList(current, backup), "wifi:r1", current, 25L, false, 1000L);
+        assertNull(initialFail.selectedNode);
+        // Second run with stale healthy currentActiveNode passed by caller: eligibleNodes is empty -> must still return null
+        SelectionOutcome allBlockedOutcome = allBlockedSelector.selectBestNode(
+                Arrays.asList(current, backup), "wifi:r1", current, 25L, false, 2000L);
+        assertNull(allBlockedOutcome.selectedNode);
+    }
 }

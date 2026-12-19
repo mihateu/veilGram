@@ -208,4 +208,52 @@ public class BypassLifecycleStateMachineTest {
         assertEquals(State.REVOKED, sm.getState());
         assertEquals(RoutingMode.DIRECT, sm.getRoutingDirective().mode);
     }
+
+    @Test
+    public void backgroundEnableAfterLongDisable_waitsFull60sBeforeSleeping() {
+        BypassLifecycleStateMachine sm = new BypassLifecycleStateMachine();
+        sm.onPushStatusUpdated(true, "FCM_OK", 1000L);
+        sm.onAppVisibilityChanged(false, false, 1000L);
+
+        // Disabled for >60s while backgrounded, then re-enabled at 100_000L
+        sm.onEnableChanged(false, 2000L);
+        sm.onEnableChanged(true, 100_000L);
+        assertEquals(State.WARMING_UP, sm.getState());
+
+        sm.onTunnelReady(SessionCredentials.generate(10808, 0), makeNode(), 40L);
+        assertEquals(State.ACTIVE_TUNNEL, sm.getState());
+        assertEquals(160_000L, sm.getSleepDeadlineMs());
+
+        // Must NOT immediately sleep at 100_001L or 159_999L
+        sm.onCheckIdleSleep(100_001L);
+        assertEquals(State.ACTIVE_TUNNEL, sm.getState());
+        sm.onCheckIdleSleep(159_999L);
+        assertEquals(State.ACTIVE_TUNNEL, sm.getState());
+
+        // Sleeps only at full 60s window from enable time
+        sm.onCheckIdleSleep(160_000L);
+        assertEquals(State.SLEEPING_CLOUD_PUSH, sm.getState());
+    }
+
+    @Test
+    public void backgroundOnTunnelReadyWithFailedHuaweiPush_keepsActiveKeepaliveAndNotificationsService() {
+        BypassLifecycleStateMachine sm = new BypassLifecycleStateMachine();
+        sm.onEnableChanged(true, 1000L);
+        sm.onPushStatusUpdated(false, "__HUAWEI_FAILED__", 1000L);
+        sm.onAppVisibilityChanged(false, false, 2000L);
+
+        // Initial tunnel ready while backgrounded with failed Huawei push -> enters ACTIVE_KEEPALIVE directly
+        sm.onTunnelReady(SessionCredentials.generate(10808, 0), makeNode(), 50L);
+        assertEquals(State.ACTIVE_KEEPALIVE, sm.getState());
+        assertTrue(sm.shouldRunXrayCore());
+        assertTrue(sm.shouldRunNotificationsService());
+        assertEquals(RoutingMode.LOCAL_SOCKS5, sm.getRoutingDirective().mode);
+
+        // Background node failover (another onTunnelReady) preserves ACTIVE_KEEPALIVE & NotificationsService
+        sm.onTunnelReady(SessionCredentials.generate(10810, 0), makeNode(), 35L);
+        assertEquals(State.ACTIVE_KEEPALIVE, sm.getState());
+        assertTrue(sm.shouldRunXrayCore());
+        assertTrue(sm.shouldRunNotificationsService());
+        assertEquals(10810, sm.getRoutingDirective().socksPort);
+    }
 }

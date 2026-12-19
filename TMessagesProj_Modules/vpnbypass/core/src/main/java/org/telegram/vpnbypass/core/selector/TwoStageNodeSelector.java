@@ -179,25 +179,24 @@ public final class TwoStageNodeSelector {
         }
 
         if (allNodes == null || allNodes.isEmpty()) {
-            return currentHealthy
-                    ? keepCurrentOutcome(currentActiveNode, currentActiveRttMs.longValue(), null, Collections.<String>emptyList())
-                    : emptyFailure(Collections.<String>emptyList());
+            return emptyFailure(Collections.<String>emptyList());
         }
 
+        boolean currentInAllNodes = containsNodeId(allNodes, currentActiveNode);
         String normalizedNetKey = normalizeNetworkKey(networkKey);
         List<OutboundNode> eligibleNodes = filterEligibleNodes(allNodes, normalizedNetKey, nowMs);
         if (eligibleNodes.isEmpty()) {
-            return currentHealthy
-                    ? keepCurrentOutcome(currentActiveNode, currentActiveRttMs.longValue(), null, Collections.<String>emptyList())
-                    : emptyFailure(Collections.<String>emptyList());
+            return emptyFailure(Collections.<String>emptyList());
         }
 
-        List<OutboundNode> topCandidates = runPhase1Probe(eligibleNodes);
+        Set<String> phase1ReachableIds = new HashSet<>();
+        List<OutboundNode> topCandidates = runPhase1Probe(eligibleNodes, phase1ReachableIds);
         if (topCandidates.isEmpty()) {
-            return currentHealthy
-                    ? keepCurrentOutcome(currentActiveNode, currentActiveRttMs.longValue(), null, Collections.<String>emptyList())
-                    : emptyFailure(Collections.<String>emptyList());
+            return emptyFailure(Collections.<String>emptyList());
         }
+
+        boolean currentReachedInPhase1 = currentHealthy
+                && phase1ReachableIds.contains(currentActiveNode.getId());
 
         Map<String, TunnelCheckResult> phase2Results = runPhase2Verify(topCandidates);
         List<String> newlyBlocked = new ArrayList<>();
@@ -223,15 +222,21 @@ public final class TwoStageNodeSelector {
             }
         }
 
+        boolean canRetainCurrent = currentHealthy
+                && currentInAllNodes
+                && !isNodeBlocked(normalizedNetKey, currentActiveNode.getId(), nowMs)
+                && currentReachedInPhase1
+                && !currentFailedInPhase2;
+
         if (verified.isEmpty()) {
-            if (currentHealthy && !currentFailedInPhase2 && !isNodeBlocked(normalizedNetKey, currentActiveNode.getId(), nowMs)) {
+            if (canRetainCurrent) {
                 return keepCurrentOutcome(currentActiveNode, currentActiveRttMs.longValue(), null, newlyBlocked);
             }
             return emptyFailure(newlyBlocked);
         }
 
         VerifiedCandidate winner = pickBestVerified(verified, currentActiveNode);
-        if (currentHealthy && !currentFailedInPhase2 && !isNodeBlocked(normalizedNetKey, currentActiveNode.getId(), nowMs)) {
+        if (canRetainCurrent) {
             if (winner.node.getId().equals(currentActiveNode.getId())) {
                 return new SelectionOutcome(
                         currentActiveNode,
@@ -265,6 +270,20 @@ public final class TwoStageNodeSelector {
         blockedForTgCache.remove(normalizeNetworkKey(networkKey));
     }
 
+    private static boolean containsNodeId(List<OutboundNode> allNodes, OutboundNode target) {
+        if (target == null || allNodes == null) {
+            return false;
+        }
+        String targetId = target.getId();
+        for (int i = 0; i < allNodes.size(); i++) {
+            OutboundNode node = allNodes.get(i);
+            if (node != null && targetId.equals(node.getId())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private List<OutboundNode> filterEligibleNodes(List<OutboundNode> allNodes, String networkKey, long nowMs) {
         List<OutboundNode> eligible = new ArrayList<>();
         Set<String> seenIds = new HashSet<>();
@@ -280,7 +299,7 @@ public final class TwoStageNodeSelector {
         return eligible;
     }
 
-    private List<OutboundNode> runPhase1Probe(List<OutboundNode> eligibleNodes) {
+    private List<OutboundNode> runPhase1Probe(List<OutboundNode> eligibleNodes, Set<String> reachableIdsOut) {
         int poolSize = Math.min(MAX_PROBE_THREADS, eligibleNodes.size());
         final AtomicInteger threadIndex = new AtomicInteger(1);
         ExecutorService executor = Executors.newFixedThreadPool(poolSize, new ThreadFactory() {
@@ -317,6 +336,7 @@ public final class TwoStageNodeSelector {
                     Phase1Candidate candidate = futures.get(i).get();
                     if (candidate != null) {
                         reachable.add(candidate);
+                        reachableIdsOut.add(candidate.node.getId());
                     }
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();

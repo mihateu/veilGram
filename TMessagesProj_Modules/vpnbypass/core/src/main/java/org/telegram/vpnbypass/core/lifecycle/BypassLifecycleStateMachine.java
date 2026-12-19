@@ -165,6 +165,7 @@ public final class BypassLifecycleStateMachine {
                 state = State.DISABLED;
             }
             clearSessionData();
+            idleSinceMs = -1L;
             sleepDeadlineMs = -1L;
             return;
         }
@@ -173,8 +174,8 @@ public final class BypassLifecycleStateMachine {
         if (state == State.DISABLED || state == State.REVOKED || state == State.ERROR_NO_TELEGRAM_NODES) {
             clearSessionData();
             state = State.WARMING_UP;
+            idleSinceMs = isIdle() ? nowMs : -1L;
             sleepDeadlineMs = -1L;
-            updateIdleTimestamps(nowMs);
         }
     }
 
@@ -191,11 +192,16 @@ public final class BypassLifecycleStateMachine {
         this.credentials = creds;
         this.activeNode = node;
         this.activeRttMs = rttMs;
-        this.state = State.ACTIVE_TUNNEL;
-        if (isIdle() && idleSinceMs >= 0L) {
-            this.sleepDeadlineMs = idleSinceMs + IDLE_SLEEP_DELAY_MS;
-        } else {
+        if (isIdle() && !isEffectivePushHealthy()) {
+            this.state = State.ACTIVE_KEEPALIVE;
             this.sleepDeadlineMs = -1L;
+        } else {
+            this.state = State.ACTIVE_TUNNEL;
+            if (isIdle() && idleSinceMs >= 0L) {
+                this.sleepDeadlineMs = idleSinceMs + IDLE_SLEEP_DELAY_MS;
+            } else {
+                this.sleepDeadlineMs = -1L;
+            }
         }
     }
 
@@ -204,6 +210,7 @@ public final class BypassLifecycleStateMachine {
             return;
         }
         clearSessionData();
+        idleSinceMs = -1L;
         sleepDeadlineMs = -1L;
         state = State.ERROR_NO_TELEGRAM_NODES;
     }
