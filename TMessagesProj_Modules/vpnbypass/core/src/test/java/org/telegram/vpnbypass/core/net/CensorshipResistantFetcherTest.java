@@ -208,6 +208,40 @@ public class CensorshipResistantFetcherTest {
     }
 
     @Test
+    public void dohResolver_filtersUlaCgnatNat64And6to4FromDohJson() throws Exception {
+        HttpServer dohServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        dohServer.createContext("/dns-query", exchange -> {
+            byte[] body = ("{\"Status\":0,\"Answer\":["
+                    + "{\"name\":\"mirror.example.invalid.\",\"type\":1,\"TTL\":60,\"data\":\"100.64.0.1\"},"
+                    + "{\"name\":\"mirror.example.invalid.\",\"type\":1,\"TTL\":60,\"data\":\"100.127.255.254\"},"
+                    + "{\"name\":\"mirror.example.invalid.\",\"type\":28,\"TTL\":60,\"data\":\"fd12:3456:789a::1\"},"
+                    + "{\"name\":\"mirror.example.invalid.\",\"type\":28,\"TTL\":60,\"data\":\"fc00::1\"},"
+                    + "{\"name\":\"mirror.example.invalid.\",\"type\":28,\"TTL\":60,\"data\":\"64:ff9b::10.0.0.1\"},"
+                    + "{\"name\":\"mirror.example.invalid.\",\"type\":28,\"TTL\":60,\"data\":\"2002:c0a8:0101::1\"},"
+                    + "{\"name\":\"mirror.example.invalid.\",\"type\":28,\"TTL\":60,\"data\":\"2001:4860:4860::8888\"}"
+                    + "]}")
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/dns-json");
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+        dohServer.start();
+
+        try {
+            String endpoint = "http://127.0.0.1:" + dohServer.getAddress().getPort() + "/dns-query";
+            DoHResolver resolver = new DoHResolver(List.of(endpoint));
+
+            List<InetAddress> resolved = resolver.resolve("mirror.example.invalid", 3000);
+            assertEquals(1, resolved.size());
+            assertEquals(InetAddress.getByName("2001:4860:4860::8888"), resolved.get(0));
+        } finally {
+            dohServer.stop(0);
+        }
+    }
+
+    @Test
     public void fetchBytes_directHttpsViaDoh_preservesSniInTlsClientHello() throws Exception {
         byte[] capturedClientHello = new byte[2048];
         AtomicInteger capturedLen = new AtomicInteger(0);

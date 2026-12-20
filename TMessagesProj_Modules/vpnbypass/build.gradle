@@ -1,5 +1,25 @@
 apply plugin: 'com.android.library'
 
+def resolveBuildParam = { String name, String defaultValue ->
+    def prop = project.findProperty(name)
+    if (prop != null && !prop.toString().trim().isEmpty()) {
+        return prop.toString().trim()
+    }
+    def env = System.getenv(name)
+    if (env != null && !env.trim().isEmpty()) {
+        return env.trim()
+    }
+    return defaultValue
+}
+
+def escapeJavaStringLiteral = { String value ->
+    return value
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+            .replace("\r", "")
+            .replace("\n", "")
+}
+
 android {
     namespace 'org.telegram.vpnbypass'
     compileSdk 36
@@ -7,6 +27,22 @@ android {
     defaultConfig {
         minSdk 23
         consumerProguardFiles 'consumer-rules.pro'
+
+        def operatorPubKeyHex = resolveBuildParam(
+                'VPN_OPERATOR_PUBKEY_HEX',
+                '0000000000000000000000000000000000000000000000000000000000000000'
+        )
+        if (!(operatorPubKeyHex ==~ /^[0-9a-fA-F]{64}$/)) {
+            throw new GradleException("VPN_OPERATOR_PUBKEY_HEX must be exactly 64 hex characters")
+        }
+        def manifestMirrorsCsv = resolveBuildParam('VPN_MANIFEST_MIRRORS', '')
+
+        buildConfigField 'String', 'OPERATOR_ED25519_PUBKEY_HEX', "\"${escapeJavaStringLiteral(operatorPubKeyHex)}\""
+        buildConfigField 'String', 'DEFAULT_MANIFEST_MIRRORS_CSV', "\"${escapeJavaStringLiteral(manifestMirrorsCsv)}\""
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     compileOptions {

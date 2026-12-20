@@ -5,6 +5,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.bouncycastle.util.IPAddress;
+import org.telegram.vpnbypass.core.parser.OutboundNodeValidator;
 import org.telegram.vpnbypass.core.util.SafeLogger;
 
 import java.io.ByteArrayOutputStream;
@@ -150,7 +151,7 @@ public final class DoHResolver {
                 continue;
             }
             String ipLiteral = dataElem.getAsString().trim();
-            if (IPAddress.isValid(ipLiteral)) {
+            if (IPAddress.isValid(ipLiteral) && !OutboundNodeValidator.isForbiddenTargetHost(ipLiteral)) {
                 try {
                     InetAddress addr = InetAddress.getByName(ipLiteral);
                     if (!isDisallowedDohAddress(addr)) {

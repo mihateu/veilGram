@@ -1,5 +1,6 @@
 package org.telegram.vpnbypass;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
@@ -10,17 +11,34 @@ public final class VpnBypassBuildConfig {
 
     /**
      * 32-byte Ed25519 public key (64 hex chars) used to verify signed subscription manifests.
-     * Replace with the operator's production Ed25519 public key before release builds.
+     * Configured via Gradle property or env var {@code VPN_OPERATOR_PUBKEY_HEX}.
      */
     public static final String OPERATOR_ED25519_PUBKEY_HEX =
-            "0000000000000000000000000000000000000000000000000000000000000000";
+            BuildConfig.OPERATOR_ED25519_PUBKEY_HEX;
 
     /**
      * Default CDN/DoH-accessible manifest mirrors checked during bootstrap and updates.
+     * Configured via Gradle property or env var {@code VPN_MANIFEST_MIRRORS} (comma-separated).
      */
-    public static final List<String> DEFAULT_MANIFEST_MIRRORS = Collections.emptyList();
+    public static final List<String> DEFAULT_MANIFEST_MIRRORS =
+            parseMirrorsCsv(BuildConfig.DEFAULT_MANIFEST_MIRRORS_CSV);
 
     private VpnBypassBuildConfig() {
+    }
+
+    private static List<String> parseMirrorsCsv(String csv) {
+        if (csv == null || csv.trim().isEmpty()) {
+            return Collections.emptyList();
+        }
+        String[] parts = csv.split(",");
+        List<String> mirrors = new ArrayList<>(parts.length);
+        for (String part : parts) {
+            String trimmed = part != null ? part.trim() : "";
+            if (!trimmed.isEmpty()) {
+                mirrors.add(trimmed);
+            }
+        }
+        return mirrors.isEmpty() ? Collections.emptyList() : Collections.unmodifiableList(mirrors);
     }
 
     public static boolean hasConfiguredOperatorPubKey() {

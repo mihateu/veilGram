@@ -1,0 +1,89 @@
+# syntax=docker/dockerfile:1
+
+FROM golang:1.26-bookworm AS go-toolchain
+
+FROM gradle:9.9.2-jdk17 AS builder
+
+COPY --from=go-toolchain /usr/local/go /usr/local/go
+
+ENV ANDROID_CMDLINE_TOOLS_VERSION=15859902
+ENV ANDROID_SDK_URL=https://dl.google.com/android/repository/commandlinetools-linux-${ANDROID_CMDLINE_TOOLS_VERSION}_latest.zip
+ENV ANDROID_HOME=/usr/local/android-sdk-linux
+ENV ANDROID_API_LEVEL=android-36
+ENV ANDROID_VERSION=36
+ENV ANDROID_BUILD_TOOLS_VERSION=36.0.0
+ENV ANDROID_NDK_VERSION=27.2.12479018
+ENV ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}
+
+ENV GOPATH=/root/go
+ENV PATH=/usr/local/go/bin:${GOPATH}/bin:${PATH}:${ANDROID_HOME}/cmdline-tools/latest/bin:${ANDROID_HOME}/platform-tools:${ANDROID_NDK_HOME}:${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        gcc \
+        git \
+        libc6-dev \
+        python3 \
+        unzip \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN mkdir -p "${ANDROID_HOME}/cmdline-tools" /home/gradle/.android && \
+    cd /tmp && \
+    curl -fL "${ANDROID_SDK_URL}" -o commandlinetools.zip && \
+    unzip -q commandlinetools.zip && \
+    mv cmdline-tools "${ANDROID_HOME}/cmdline-tools/latest" && \
+    rm -f commandlinetools.zip
+
+RUN yes | sdkmanager --sdk_root="${ANDROID_HOME}" --licenses && \
+    sdkmanager --sdk_root="${ANDROID_HOME}" \
+        "build-tools;${ANDROID_BUILD_TOOLS_VERSION}" \
+        "platforms;android-${ANDROID_VERSION}" \
+        "platform-tools" \
+        "ndk;${ANDROID_NDK_VERSION}" \
+        "cmake;3.22.1"
+
+RUN go install golang.org/x/mobile/cmd/gomobile@latest && \
+    go install golang.org/x/mobile/cmd/gobind@latest && \
+    gomobile init
+
+ARG VPN_OPERATOR_PUBKEY_HEX=0000000000000000000000000000000000000000000000000000000000000000
+ARG VPN_MANIFEST_MIRRORS=
+ARG TELEGRAM_APP_ID=
+ARG TELEGRAM_APP_HASH=
+ARG RELEASE_STORE_PASSWORD=android
+ARG RELEASE_KEY_ALIAS=androidkey
+ARG RELEASE_KEY_PASSWORD=android
+
+WORKDIR /workspace
+COPY . /workspace
+
+RUN if [ -n "${TELEGRAM_APP_ID}" ] && [ -n "${TELEGRAM_APP_HASH}" ]; then \
+        python3 -c 'import pathlib, re, sys; p = pathlib.Path("TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java"); t = p.read_text(); t = re.sub(r"APP_ID = \d+;", f"APP_ID = {sys.argv[1]};", t); t = re.sub(r"APP_HASH = \"[^\"]*\";", f"APP_HASH = \"{sys.argv[2]}\";", t); p.write_text(t)' "${TELEGRAM_APP_ID}" "${TELEGRAM_APP_HASH}"; \
+    fi
+
+RUN if [ ! -f TMessagesProj/config/release.keystore ]; then \
+        echo "WARNING: Generating ephemeral release.keystore for Docker build; mount a persistent keystore in production." >&2 && \
+        mkdir -p TMessagesProj/config && \
+        keytool -genkeypair -v \
+            -keystore TMessagesProj/config/release.keystore \
+            -storepass "${RELEASE_STORE_PASSWORD}" \
+            -keypass "${RELEASE_KEY_PASSWORD}" \
+            -alias "${RELEASE_KEY_ALIAS}" \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=TelegramVPNBypass,O=Operator,C=US"; \
+    fi
+
+RUN ./scripts/build-libxray.sh && \
+    gradle --no-daemon --parallel \
+        :TMessagesProj_AppHuawei:assembleAfatRelease \
+        "-PVPN_OPERATOR_PUBKEY_HEX=${VPN_OPERATOR_PUBKEY_HEX}" \
+        "-PVPN_MANIFEST_MIRRORS=${VPN_MANIFEST_MIRRORS}" \
+        "-PRELEASE_STORE_PASSWORD=${RELEASE_STORE_PASSWORD}" \
+        "-PRELEASE_KEY_ALIAS=${RELEASE_KEY_ALIAS}" \
+        "-PRELEASE_KEY_PASSWORD=${RELEASE_KEY_PASSWORD}" \
+        --stacktrace
+
+CMD ["sh", "-c", "mkdir -p /out && find /workspace/TMessagesProj_AppHuawei/build/outputs/apk -type f -name '*.apk' -exec cp -v {} /out/ \\;"]

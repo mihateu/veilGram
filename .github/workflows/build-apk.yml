@@ -1,0 +1,164 @@
+name: Build Unified VPN-Bypass APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feat/vpn-subscription-bypass
+    tags:
+      - "v*"
+
+jobs:
+  verify-and-test:
+    name: Verify Security, Isolation & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.9.2"
+
+      - name: Set up Python 3
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies & verify CMake
+        run: |
+          python3 -m pip install --upgrade pip cryptography
+          cmake --version
+
+      - name: Run automated project integrity & security verifier
+        run: python3 tools/verify_project_integrity.py
+
+  build-apk:
+    name: Build Unified GMS+HMS APK
+    needs: verify-and-test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Go 1.26
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+
+      - name: Set up Android SDK, NDK 27.2.12479018 & CMake 3.22.1
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK components
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "platform-tools" \
+            "ndk;27.2.12479018" \
+            "cmake;3.22.1"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.9.2"
+
+      - name: Configure optional release secrets & fallback keystore
+        env:
+          RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
+          AGCONNECT_SERVICES_JSON_B64: ${{ secrets.AGCONNECT_SERVICES_JSON_B64 }}
+          TELEGRAM_APP_ID: ${{ secrets.TELEGRAM_APP_ID }}
+          TELEGRAM_APP_HASH: ${{ secrets.TELEGRAM_APP_HASH }}
+        run: |
+          if [ -n "${RELEASE_KEYSTORE_B64}" ]; then
+            echo "${RELEASE_KEYSTORE_B64}" | base64 -d > TMessagesProj/config/release.keystore
+          elif [ ! -f TMessagesProj/config/release.keystore ]; then
+            echo "WARNING: Generating fallback release.keystore (configure RELEASE_KEYSTORE_B64 for production)." >&2
+            keytool -genkeypair -v \
+              -keystore TMessagesProj/config/release.keystore \
+              -storepass "${RELEASE_STORE_PASSWORD:-android}" \
+              -keypass "${RELEASE_KEY_PASSWORD:-android}" \
+              -alias "${RELEASE_KEY_ALIAS:-androidkey}" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=TelegramVPNBypass,O=Operator,C=US"
+          fi
+
+          if [ -n "${GOOGLE_SERVICES_JSON_B64}" ]; then
+            echo "${GOOGLE_SERVICES_JSON_B64}" | base64 -d > TMessagesProj_AppHuawei/google-services.json
+          fi
+          if [ -n "${AGCONNECT_SERVICES_JSON_B64}" ]; then
+            echo "${AGCONNECT_SERVICES_JSON_B64}" | base64 -d > TMessagesProj_AppHuawei/agconnect-services.json
+          fi
+
+          if [ -n "${TELEGRAM_APP_ID}" ] && [ -n "${TELEGRAM_APP_HASH}" ]; then
+            python3 - <<'PY'
+          import os, pathlib, re
+          p = pathlib.Path("TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java")
+          text = p.read_text(encoding="utf-8")
+          text = re.sub(r"APP_ID = \d+;", f"APP_ID = {os.environ['TELEGRAM_APP_ID']};", text)
+          text = re.sub(r'APP_HASH = "[^"]*";', f'APP_HASH = "{os.environ["TELEGRAM_APP_HASH"]}";', text)
+          p.write_text(text, encoding="utf-8")
+          PY
+          fi
+
+      - name: Build libxray.aar (arm64-v8a, armeabi-v7a, x86, x86_64)
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+        run: ./scripts/build-libxray.sh
+
+      - name: Build unified GMS+HMS APK (:TMessagesProj_AppHuawei:assembleAfatRelease)
+        env:
+          VPN_OPERATOR_PUBKEY_HEX: ${{ secrets.VPN_OPERATOR_PUBKEY_HEX }}
+          VPN_MANIFEST_MIRRORS: ${{ secrets.VPN_MANIFEST_MIRRORS }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          GRADLE_ARGS=(":TMessagesProj_AppHuawei:assembleAfatRelease" "--no-daemon" "--parallel" "--stacktrace")
+          if [ -n "${VPN_OPERATOR_PUBKEY_HEX}" ]; then
+            GRADLE_ARGS+=("-PVPN_OPERATOR_PUBKEY_HEX=${VPN_OPERATOR_PUBKEY_HEX}")
+          fi
+          if [ -n "${VPN_MANIFEST_MIRRORS}" ]; then
+            GRADLE_ARGS+=("-PVPN_MANIFEST_MIRRORS=${VPN_MANIFEST_MIRRORS}")
+          fi
+          if [ -n "${RELEASE_STORE_PASSWORD}" ]; then
+            GRADLE_ARGS+=("-PRELEASE_STORE_PASSWORD=${RELEASE_STORE_PASSWORD}")
+          fi
+          if [ -n "${RELEASE_KEY_ALIAS}" ]; then
+            GRADLE_ARGS+=("-PRELEASE_KEY_ALIAS=${RELEASE_KEY_ALIAS}")
+          fi
+          if [ -n "${RELEASE_KEY_PASSWORD}" ]; then
+            GRADLE_ARGS+=("-PRELEASE_KEY_PASSWORD=${RELEASE_KEY_PASSWORD}")
+          fi
+          ./gradlew "${GRADLE_ARGS[@]}"
+
+      - name: Upload signed APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: telegram-vpnbypass-afat-release-apk
+          path: TMessagesProj_AppHuawei/build/outputs/apk/**/*.apk
+          if-no-files-found: error
