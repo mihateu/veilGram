@@ -17,6 +17,8 @@ include ':TMessagesProj_AppTests'
 include ':TMessagesProj_Modules:webrtc'
 include ':TMessagesProj_Modules:jlatexmath'
 project(':TMessagesProj_Modules:jlatexmath').projectDir = file('TMessagesProj_Modules/jlatexmath/jlatexmath')
+include ':TMessagesProj_Modules:vpnbypass:core'
+include ':TMessagesProj_Modules:vpnbypass'
 
 dependencyResolutionManagement {
     repositories {

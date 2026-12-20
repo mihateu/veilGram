@@ -118,6 +118,7 @@ dependencies {
     api "androidx.media3:media3-session:$media3Version"
     api project(':TMessagesProj_Modules:jlatexmath')
     api project(':TMessagesProj_Modules:webrtc')
+    implementation project(':TMessagesProj_Modules:vpnbypass')
 
 //    implementation 'com.google.mlkit:translate:17.0.3'
 

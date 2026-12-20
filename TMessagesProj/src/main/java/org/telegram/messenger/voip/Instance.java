@@ -280,7 +280,7 @@ public final class Instance {
                     "host='" + host + '\'' +
                     ", port=" + port +
                     ", login='" + login + '\'' +
-                    ", password='" + password + '\'' +
+                    ", password='***'" +
                     '}';
         }
     }

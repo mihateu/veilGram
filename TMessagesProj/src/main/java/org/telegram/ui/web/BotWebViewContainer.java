@@ -50,6 +50,7 @@ import android.view.inputmethod.EditorInfo;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
 import android.webkit.GeolocationPermissions;
+import android.webkit.HttpAuthHandler;
 import android.webkit.JavascriptInterface;
 import android.webkit.JsPromptResult;
 import android.webkit.JsResult;
@@ -98,6 +99,7 @@ import org.telegram.messenger.ImageReceiver;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MediaDataController;
 import org.telegram.messenger.MessagesController;
+import org.telegram.vpnbypass.VpnBypassController;
 import org.telegram.messenger.MessagesStorage;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
@@ -380,6 +382,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
     }
 
     private BotWebViewProxy botWebViewProxy;
+    private boolean vpnBypassWebViewProxyAcquired;
     private static final String BOT_WEB_MESSAGE_BRIDGE = "TelegramWebviewProxyMessage";
     private static final int MAX_BOT_WEB_MESSAGE_LENGTH = 1024 * 1024;
     private static final String BOT_WEB_MESSAGE_SHIM =
@@ -444,6 +447,10 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
             FileLog.e(e);
         }
         webView = replaceWith == null ? new MyWebView(getContext(), bot, bot ? botUser == null ? 0 : botUser.id : 0) : replaceWith;
+        if (!vpnBypassWebViewProxyAcquired) {
+            vpnBypassWebViewProxyAcquired = true;
+            VpnBypassController.getInstance().acquireWebViewProxy();
+        }
         if (!bot) {
             CookieManager cookieManager = CookieManager.getInstance();
             cookieManager.setAcceptCookie(true);
@@ -1138,6 +1145,10 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
                 removeView(webView);
             }
             if (!preserving) {
+                if (vpnBypassWebViewProxyAcquired) {
+                    vpnBypassWebViewProxyAcquired = false;
+                    VpnBypassController.getInstance().releaseWebViewProxy();
+                }
                 webView.destroy();
                 onWebViewDestroyed(webView);
             }
@@ -4128,6 +4139,14 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
             setWebViewClient(new WebViewClient() {
 
                 private boolean firstRequest = true;
+
+                @Override
+                public void onReceivedHttpAuthRequest(WebView view, HttpAuthHandler handler, String host, String realm) {
+                    if (VpnBypassController.getInstance().handleWebViewHttpAuth(host, handler::proceed)) {
+                        return;
+                    }
+                    super.onReceivedHttpAuthRequest(view, handler, host, realm);
+                }
                 @Nullable
                 @Override
                 public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
@@ -4701,6 +4720,13 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
                     } else {
                         WebView newWebView = new WebView(view.getContext());
                         newWebView.setWebViewClient(new WebViewClient() {
+                            @Override
+                            public void onReceivedHttpAuthRequest(WebView view, HttpAuthHandler handler, String host, String realm) {
+                                if (VpnBypassController.getInstance().handleWebViewHttpAuth(host, handler::proceed)) {
+                                    return;
+                                }
+                                super.onReceivedHttpAuthRequest(view, handler, host, realm);
+                            }
                             @Override
                             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

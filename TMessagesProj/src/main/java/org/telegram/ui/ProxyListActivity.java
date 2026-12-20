@@ -14,6 +14,8 @@ import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.app.Dialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
@@ -23,6 +25,7 @@ import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.drawable.Drawable;
 import android.os.SystemClock;
+import android.text.InputType;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -31,6 +34,7 @@ import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.annotation.Keep;
 import androidx.annotation.NonNull;
@@ -67,9 +71,13 @@ import org.telegram.ui.Cells.TextInfoPrivacyCell;
 import org.telegram.ui.Cells.TextSettingsCell;
 import org.telegram.ui.Components.CheckBox2;
 import org.telegram.ui.Components.CubicBezierInterpolator;
+import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.SlideChooseView;
+import org.telegram.vpnbypass.HuaweiPowerGenieHelper;
+import org.telegram.vpnbypass.VpnBypassController;
+import org.telegram.vpnbypass.core.lifecycle.BypassLifecycleStateMachine;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -91,6 +99,13 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     private boolean useProxySettings;
 
     private int rowCount;
+    private int vpnBypassHeaderRow;
+    private int vpnBypassEnableRow;
+    private int vpnBypassSubscriptionRow;
+    private int vpnBypassReselectRow;
+    private int vpnBypassRefreshSubRow;
+    private int vpnBypassBatteryExemptionRow;
+    private int vpnBypassInfoRow;
     @Keep
     private int useProxyRow;
     private int useProxyShadowRow;
@@ -415,7 +430,30 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         frameLayout.addView(listView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.TOP | Gravity.LEFT));
         listView.setAdapter(listAdapter);
         listView.setOnItemClickListener((view, position) -> {
-            if (position == useProxyRow) {
+            if (position == vpnBypassEnableRow) {
+                VpnBypassController.UiSnapshot snapshot = VpnBypassController.getInstance().getUiSnapshot();
+                if (!snapshot.bypassEnabled && !snapshot.hasCredential) {
+                    showVpnSubscriptionDialog();
+                    return;
+                }
+                VpnBypassController.getInstance().setBypassEnabled(!snapshot.bypassEnabled);
+                if (view instanceof TextCheckCell) {
+                    ((TextCheckCell) view).setChecked(VpnBypassController.getInstance().isBypassEnabled());
+                }
+                updateRows(true);
+            } else if (position == vpnBypassSubscriptionRow) {
+                showVpnSubscriptionDialog();
+            } else if (position == vpnBypassReselectRow) {
+                VpnBypassController.getInstance().reselectBestNode();
+                updateRows(true);
+            } else if (position == vpnBypassRefreshSubRow) {
+                VpnBypassController.getInstance().refreshSubscriptionNow();
+                updateRows(true);
+            } else if (position == vpnBypassBatteryExemptionRow) {
+                if (getParentActivity() != null) {
+                    HuaweiPowerGenieHelper.requestBackgroundExemption(getParentActivity());
+                }
+            } else if (position == useProxyRow) {
                 if (SharedConfig.currentProxy == null) {
                     if (!proxyList.isEmpty()) {
                         SharedConfig.currentProxy = proxyList.get(0);
@@ -609,8 +647,121 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         return super.onBackPressed(invoked);
     }
 
+    private void showVpnSubscriptionDialog() {
+        if (getParentActivity() == null) {
+            return;
+        }
+        Context context = getParentActivity();
+        FrameLayout container = new FrameLayout(context);
+        EditTextBoldCursor editText = new EditTextBoldCursor(context);
+        editText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
+        ThemeBind.textColor(editText, Theme.key_windowBackgroundWhiteBlackText);
+        ThemeBind.editHintColor(editText, Theme.key_windowBackgroundWhiteHintText);
+        ThemeBind.cursorColor(editText, Theme.key_windowBackgroundWhiteBlackText);
+        ThemeBind.lineColors(editText, Theme.key_windowBackgroundWhiteInputField, Theme.key_windowBackgroundWhiteInputFieldActivated, Theme.key_text_RedRegular);
+        editText.setHint("tgvpn://v1/... или https://...");
+        editText.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        editText.setMaxLines(4);
+        editText.setPadding(0, AndroidUtilities.dp(6), 0, AndroidUtilities.dp(6));
+        container.addView(editText, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP | Gravity.LEFT, 24, 8, 24, 8));
+
+        AlertDialog.Builder builder = new AlertDialog.Builder(context);
+        builder.setTitle("Ключ / URL подписки");
+        builder.setView(container);
+        builder.setPositiveButton("Сохранить", null);
+        builder.setNeutralButton("Вставить", null);
+        builder.setNegativeButton(getString(R.string.Cancel), null);
+        AlertDialog dialog = builder.create();
+        showDialog(dialog);
+
+        View saveBtn = dialog.getButton(DialogInterface.BUTTON_POSITIVE);
+        if (saveBtn != null) {
+            saveBtn.setOnClickListener(v -> {
+                String raw = editText.getText() != null ? editText.getText().toString().trim() : "";
+                try {
+                    VpnBypassController.getInstance().setSubscriptionInput(raw);
+                    dialog.dismiss();
+                    updateRows(true);
+                } catch (IllegalArgumentException e) {
+                    Toast.makeText(context, "Некорректный ключ tgvpn:// или URL подписки", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+        View pasteBtn = dialog.getButton(DialogInterface.BUTTON_NEUTRAL);
+        if (pasteBtn != null) {
+            pasteBtn.setOnClickListener(v -> {
+                ClipboardManager cm = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null && cm.getPrimaryClip().getItemCount() > 0) {
+                    ClipData.Item item = cm.getPrimaryClip().getItemAt(0);
+                    CharSequence clipText = item.coerceToText(context);
+                    if (clipText != null) {
+                        editText.setText(clipText.toString().trim());
+                        editText.setSelection(editText.length());
+                    }
+                }
+            });
+        }
+    }
+
+    private static String formatVpnNodeStatus(VpnBypassController.UiSnapshot snapshot) {
+        if (!snapshot.bypassEnabled) {
+            return "Отключено";
+        }
+        if (snapshot.busy || snapshot.state == BypassLifecycleStateMachine.State.WARMING_UP) {
+            return "Подбор...";
+        }
+        if (!TextUtils.isEmpty(snapshot.activeNodeName)) {
+            if (snapshot.activeRttMs > 0) {
+                return snapshot.activeNodeName + " (" + snapshot.activeRttMs + " мс)";
+            }
+            return snapshot.activeNodeName;
+        }
+        if (snapshot.state == BypassLifecycleStateMachine.State.SLEEPING_CLOUD_PUSH) {
+            return "Режим сна (Cloud Push)";
+        }
+        if (snapshot.state == BypassLifecycleStateMachine.State.ERROR_NO_TELEGRAM_NODES) {
+            return "Нет доступных узлов";
+        }
+        return "Ожидание";
+    }
+
+    private static String formatVpnBypassInfo(VpnBypassController.UiSnapshot snapshot) {
+        if (!TextUtils.isEmpty(snapshot.lastError)) {
+            return snapshot.lastError;
+        }
+        if (snapshot.state == BypassLifecycleStateMachine.State.REVOKED) {
+            return "Подписка отозвана. Введите новый ключ или URL подписки.";
+        }
+        if (!snapshot.bypassEnabled) {
+            return "Встроенный обход маршрутизирует только трафик Telegram (MTProto, звонки, WebView) без системного VPN.";
+        }
+        if (snapshot.state == BypassLifecycleStateMachine.State.ACTIVE_TUNNEL && !TextUtils.isEmpty(snapshot.activeNodeName)) {
+            String ping = snapshot.activeRttMs > 0 ? (", MTProto " + snapshot.activeRttMs + " мс") : "";
+            return "Активен узел: " + snapshot.activeNodeName + ping + ". Прямой трафик заблокирован (fail-closed).";
+        }
+        if (snapshot.state == BypassLifecycleStateMachine.State.ACTIVE_KEEPALIVE) {
+            return "Активен фоновый режим доставки уведомлений без системных push-сервисов.";
+        }
+        if (snapshot.state == BypassLifecycleStateMachine.State.SLEEPING_CLOUD_PUSH) {
+            return "Ядро Xray остановлено для экономии батареи; пробуждение по push-уведомлению.";
+        }
+        return "Подключение к защищённому туннелю... Прямой трафик заблокирован (fail-closed).";
+    }
+
     private void updateRows(boolean notify) {
         rowCount = 0;
+        VpnBypassController.UiSnapshot vpnSnapshot = VpnBypassController.getInstance().getUiSnapshot();
+        vpnBypassHeaderRow = rowCount++;
+        vpnBypassEnableRow = rowCount++;
+        vpnBypassSubscriptionRow = rowCount++;
+        vpnBypassReselectRow = rowCount++;
+        vpnBypassRefreshSubRow = rowCount++;
+        if (vpnSnapshot.needsBatteryExemption) {
+            vpnBypassBatteryExemptionRow = rowCount++;
+        } else {
+            vpnBypassBatteryExemptionRow = -1;
+        }
+        vpnBypassInfoRow = rowCount++;
         useProxyRow = rowCount++;
         if (useProxySettings && SharedConfig.currentProxy != null && SharedConfig.proxyList.size() > 1 && IS_PROXY_ROTATION_AVAILABLE) {
             rotationRow = rowCount++;
@@ -716,7 +867,9 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     @Override
     public void onResume() {
         super.onResume();
-        if (listAdapter != null) {
+        if (vpnBypassBatteryExemptionRow != -1 && !VpnBypassController.getInstance().getUiSnapshot().needsBatteryExemption) {
+            updateRows(true);
+        } else if (listAdapter != null) {
             listAdapter.notifyDataSetChanged();
         }
     }
@@ -849,6 +1002,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
 
         @Override
         public void onBindViewHolder(RecyclerView.ViewHolder holder, int position) {
+            VpnBypassController.UiSnapshot vpnSnapshot = VpnBypassController.getInstance().getUiSnapshot();
             switch (holder.getItemViewType()) {
                 case VIEW_TYPE_SHADOW: {
                     break;
@@ -856,7 +1010,21 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 case VIEW_TYPE_TEXT_SETTING: {
                     TextSettingsCell textCell = (TextSettingsCell) holder.itemView;
                     ThemeBind.textColor(textCell.getTextView(), Theme.key_windowBackgroundWhiteBlackText);
-                    if (position == proxyAddRow) {
+                    if (position == vpnBypassSubscriptionRow) {
+                        String subVal = vpnSnapshot.hasCredential
+                                ? "Активна (" + vpnSnapshot.maskedId + ")"
+                                : "Не задан";
+                        textCell.setTextAndValue("Ключ / URL подписки", subVal, true);
+                    } else if (position == vpnBypassReselectRow) {
+                        textCell.setTextAndValue("Перевыбрать лучший сервер", formatVpnNodeStatus(vpnSnapshot), true);
+                    } else if (position == vpnBypassRefreshSubRow) {
+                        String refreshVal = vpnSnapshot.busy
+                                ? "Обновление..."
+                                : (vpnSnapshot.cachedNodeCount > 0 ? vpnSnapshot.cachedNodeCount + " узлов" : "—");
+                        textCell.setTextAndValue("Проверить обновление подписки", refreshVal, vpnBypassBatteryExemptionRow != -1);
+                    } else if (position == vpnBypassBatteryExemptionRow) {
+                        textCell.setText("Разрешить работу уведомлений в фоне", false);
+                    } else if (position == proxyAddRow) {
                         textCell.setText(getString(R.string.AddProxy), deleteAllRow != -1);
                     } else if (position == deleteAllRow) {
                         ThemeBind.textColor(textCell.getTextView(), Theme.key_text_RedRegular);
@@ -866,14 +1034,18 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 }
                 case VIEW_TYPE_HEADER: {
                     HeaderCell headerCell = (HeaderCell) holder.itemView;
-                    if (position == connectionsHeaderRow) {
+                    if (position == vpnBypassHeaderRow) {
+                        headerCell.setText("Обход блокировок (VPN-подписка)");
+                    } else if (position == connectionsHeaderRow) {
                         headerCell.setText(getString(R.string.ProxyConnections));
                     }
                     break;
                 }
                 case VIEW_TYPE_TEXT_CHECK: {
                     TextCheckCell checkCell = (TextCheckCell) holder.itemView;
-                    if (position == useProxyRow) {
+                    if (position == vpnBypassEnableRow) {
+                        checkCell.setTextAndCheck("Встроенный обход блокировок", vpnSnapshot.bypassEnabled, true);
+                    } else if (position == useProxyRow) {
                         checkCell.setTextAndCheck(getString(R.string.UseProxySettings), useProxySettings, rotationRow != -1);
                     } else if (position == rotationRow) {
                         checkCell.setTextAndCheck(getString(R.string.UseProxyRotation), SharedConfig.proxyRotationEnabled, true);
@@ -882,7 +1054,9 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 }
                 case VIEW_TYPE_INFO: {
                     TextInfoPrivacyCell cell = (TextInfoPrivacyCell) holder.itemView;
-                    if (position == rotationTimeoutInfoRow) {
+                    if (position == vpnBypassInfoRow) {
+                        cell.setText(formatVpnBypassInfo(vpnSnapshot));
+                    } else if (position == rotationTimeoutInfoRow) {
                         cell.setText(getString(R.string.ProxyRotationTimeoutInfo));
                     }
                     break;
@@ -928,7 +1102,9 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 }
             } else if (holder.getItemViewType() == VIEW_TYPE_TEXT_CHECK && payloads.contains(PAYLOAD_CHECKED_CHANGED)) {
                 TextCheckCell checkCell = (TextCheckCell) holder.itemView;
-                if (position == useProxyRow) {
+                if (position == vpnBypassEnableRow) {
+                    checkCell.setChecked(VpnBypassController.getInstance().isBypassEnabled());
+                } else if (position == useProxyRow) {
                     checkCell.setChecked(useProxySettings);
                 } else if (position == rotationRow) {
                     checkCell.setChecked(SharedConfig.proxyRotationEnabled);
@@ -944,7 +1120,9 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             if (viewType == VIEW_TYPE_TEXT_CHECK) {
                 TextCheckCell checkCell = (TextCheckCell) holder.itemView;
                 int position = holder.getAdapterPosition();
-                if (position == useProxyRow) {
+                if (position == vpnBypassEnableRow) {
+                    checkCell.setChecked(VpnBypassController.getInstance().isBypassEnabled());
+                } else if (position == useProxyRow) {
                     checkCell.setChecked(useProxySettings);
                 } else if (position == rotationRow) {
                     checkCell.setChecked(SharedConfig.proxyRotationEnabled);
@@ -955,7 +1133,16 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         @Override
         public boolean isEnabled(RecyclerView.ViewHolder holder) {
             int position = holder.getAdapterPosition();
-            return position == useProxyRow || position == rotationRow || position == proxyAddRow || position == deleteAllRow || position >= proxyStartRow && position < proxyEndRow;
+            return position == vpnBypassEnableRow
+                    || position == vpnBypassSubscriptionRow
+                    || position == vpnBypassReselectRow
+                    || position == vpnBypassRefreshSubRow
+                    || position == vpnBypassBatteryExemptionRow
+                    || position == useProxyRow
+                    || position == rotationRow
+                    || position == proxyAddRow
+                    || position == deleteAllRow
+                    || position >= proxyStartRow && position < proxyEndRow;
         }
 
         @Override
@@ -997,7 +1184,21 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         @Override
         public long getItemId(int position) {
             // Random stable ids, could be anything non-repeating
-            if (position == useProxyShadowRow) {
+            if (position == vpnBypassHeaderRow) {
+                return -12;
+            } else if (position == vpnBypassEnableRow) {
+                return -13;
+            } else if (position == vpnBypassSubscriptionRow) {
+                return -14;
+            } else if (position == vpnBypassReselectRow) {
+                return -15;
+            } else if (position == vpnBypassRefreshSubRow) {
+                return -16;
+            } else if (position == vpnBypassBatteryExemptionRow) {
+                return -17;
+            } else if (position == vpnBypassInfoRow) {
+                return -18;
+            } else if (position == useProxyShadowRow) {
                 return -1;
             } else if (position == proxyShadowRow) {
                 return -2;
@@ -1026,11 +1227,13 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         public int getItemViewType(int position) {
             if (position == useProxyShadowRow || position == proxyShadowRow) {
                 return VIEW_TYPE_SHADOW;
-            } else if (position == proxyAddRow || position == deleteAllRow) {
+            } else if (position == vpnBypassSubscriptionRow || position == vpnBypassReselectRow
+                    || position == vpnBypassRefreshSubRow || position == vpnBypassBatteryExemptionRow
+                    || position == proxyAddRow || position == deleteAllRow) {
                 return VIEW_TYPE_TEXT_SETTING;
-            } else if (position == useProxyRow || position == rotationRow) {
+            } else if (position == vpnBypassEnableRow || position == useProxyRow || position == rotationRow) {
                 return VIEW_TYPE_TEXT_CHECK;
-            } else if (position == connectionsHeaderRow) {
+            } else if (position == vpnBypassHeaderRow || position == connectionsHeaderRow) {
                 return VIEW_TYPE_HEADER;
             } else if (position == rotationTimeoutRow) {
                 return VIEW_TYPE_SLIDE_CHOOSER;

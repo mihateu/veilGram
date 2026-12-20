@@ -29,6 +29,7 @@ import android.os.Handler;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.telephony.TelephonyManager;
+import android.text.TextUtils;
 import android.view.ViewGroup;
 
 import androidx.annotation.NonNull;
@@ -38,6 +39,7 @@ import com.google.android.gms.common.GooglePlayServicesUtil;
 
 import org.json.JSONObject;
 import org.telegram.messenger.utils.Choreographer60FpsContent;
+import org.telegram.messenger.voip.NativeInstance;
 import org.telegram.messenger.voip.VideoCapturerDevice;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLRPC;
@@ -46,6 +48,8 @@ import org.telegram.ui.Components.ForegroundDetector;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.IUpdateLayout;
 import org.telegram.ui.LauncherIconController;
+import org.telegram.vpnbypass.VpnBypassController;
+import org.telegram.vpnbypass.core.lifecycle.BypassLifecycleStateMachine;
 
 import java.io.File;
 import java.util.Locale;
@@ -218,6 +222,7 @@ public class ApplicationLoader extends Application {
                         ConnectionsManager.getInstance(a).checkConnection();
                         FileLoader.getInstance(a).onNetworkChanged(isSlow);
                     }
+                    VpnBypassController.getInstance().onNetworkChanged();
                 }
             };
             IntentFilter filter = new IntentFilter(ConnectivityManager.CONNECTIVITY_ACTION);
@@ -249,6 +254,7 @@ public class ApplicationLoader extends Application {
 
         SharedConfig.loadConfig();
         SharedPrefsHelper.init(applicationContext);
+        initVpnBypass();
         for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) { //TODO improve account
             UserConfig.getInstance(a).loadConfig();
             MessagesController.getInstance(a);
@@ -353,6 +359,7 @@ public class ApplicationLoader extends Application {
                 if (wasInBackground) {
                     ensureCurrentNetworkGet(true);
                     SimBindController.onAppForeground();
+                    VpnBypassController.getInstance().onAppVisibilityChanged(true, isScreenOn);
                 }
             }
 
@@ -362,6 +369,7 @@ public class ApplicationLoader extends Application {
                 super.onActivityStopped(activity);
                 if (!wasInBackground && isBackground()) {
                     SimBindController.onAppBackground();
+                    VpnBypassController.getInstance().onAppVisibilityChanged(false, isScreenOn);
                 }
             }
         };
@@ -397,7 +405,7 @@ public class ApplicationLoader extends Application {
         } else {
             enabled = MessagesController.getMainSettings(UserConfig.selectedAccount).getBoolean("keepAliveService", false);
         }
-        if (enabled) {
+        if (enabled || VpnBypassController.getInstance().shouldRunNotificationsKeepalive()) {
             try {
                 applicationContext.startService(new Intent(applicationContext, NotificationsService.class));
             } catch (Throwable ignore) {
@@ -405,6 +413,76 @@ public class ApplicationLoader extends Application {
             }
         } else {
             applicationContext.stopService(new Intent(applicationContext, NotificationsService.class));
+        }
+    }
+
+    private static void initVpnBypass() {
+        VpnBypassController.getInstance().init(applicationContext, new VpnBypassController.PlatformCallbacks() {
+            @Override
+            public void log(String level, String tag, String redactedMessage, String redactedThrowableMessage) {
+                if (!BuildVars.LOGS_ENABLED) {
+                    return;
+                }
+                String line = "[" + tag + "] " + redactedMessage
+                        + (redactedThrowableMessage != null ? " (" + redactedThrowableMessage + ")" : "");
+                if ("ERROR".equals(level)) {
+                    FileLog.e(line);
+                } else if ("WARN".equals(level)) {
+                    FileLog.w(line);
+                } else {
+                    FileLog.d(line);
+                }
+            }
+
+            @Override
+            public void applyRoutingDirective(BypassLifecycleStateMachine.RoutingDirective directive) {
+                try {
+                    boolean enabled = directive.mode != BypassLifecycleStateMachine.RoutingMode.DIRECT;
+                    boolean failClosed = directive.mode == BypassLifecycleStateMachine.RoutingMode.FAIL_CLOSED_DISCARD;
+                    String host = directive.host != null ? directive.host : "127.0.0.1";
+                    int port = directive.socksPort;
+                    String user = directive.credentials != null ? directive.credentials.getUsername() : "";
+                    String pass = directive.credentials != null ? directive.credentials.getPassword() : "";
+                    NativeInstance.setVpnBypassSocks5Config(enabled, failClosed, host, port, user, pass);
+                } catch (Throwable ignore) {
+                }
+                ConnectionsManager.applyVpnBypassRouting();
+            }
+
+            @Override
+            public void probeSocks5Mtproto(int port, String username, String password, VpnBypassController.MtprotoProbeCallback callback) {
+                ConnectionsManager.getInstance(UserConfig.selectedAccount)
+                        .checkVpnCandidateSocksProxy(port, username, password, callback::onResult);
+            }
+
+            @Override
+            public void setNotificationsKeepaliveEnabled(boolean enabled) {
+                AndroidUtilities.runOnUIThread(ApplicationLoader::startPushService);
+            }
+
+            @Override
+            public void onStatusChanged() {
+                AndroidUtilities.runOnUIThread(() ->
+                        NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged));
+            }
+
+            @Override
+            public boolean isNetworkOnline() {
+                return ApplicationLoader.isNetworkOnline();
+            }
+
+            @Override
+            public String getNetworkKey() {
+                return "net-" + ApplicationLoader.getCurrentNetworkType();
+            }
+        });
+        ForegroundDetector detector = ForegroundDetector.getInstance();
+        VpnBypassController.getInstance().onAppVisibilityChanged(detector != null && detector.isForeground(), isScreenOn);
+        if (!TextUtils.isEmpty(SharedConfig.pushStringStatus) || !TextUtils.isEmpty(SharedConfig.pushString)) {
+            VpnBypassController.getInstance().onPushRegistrationStatus(
+                    !TextUtils.isEmpty(SharedConfig.pushString),
+                    SharedConfig.pushStringStatus
+            );
         }
     }
 

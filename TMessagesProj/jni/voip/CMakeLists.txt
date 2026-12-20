@@ -246,6 +246,8 @@ add_library(voipandroid STATIC
         tgcalls/tgcalls/platform/android/AndroidContext.cpp
         tgcalls/tgcalls/platform/android/VideoCapturerInterfaceImpl.cpp
         voip/org_telegram_messenger_voip_Instance.cpp
+        voip/VpnSocks5Transport.cpp
+        voip/VpnSocks5SocketServer.cpp
         voip/GroupBroadcastCoordinator.cpp
         voip/broadcast/BroadcastAudioClock.cpp
         voip/broadcast/BroadcastAudioCore.cpp

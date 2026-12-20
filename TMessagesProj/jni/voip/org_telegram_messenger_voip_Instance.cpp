@@ -37,6 +37,8 @@
 
 #include "e2e_api.h"
 #include "CallAudioDeviceModule.h"
+#include "VpnSocks5Transport.h"
+#include "VpnSocks5SocketServer.h"
 
 using namespace tgcalls;
 
@@ -535,6 +537,7 @@ void initWebRTC(JNIEnv *env) {
     webrtc::JVM::Initialize(vm);
     webrtc::InitializeSSL();
     tgvoip::InitCallAudioDevice(env);
+    tgvpn::InstallProxiedStaticThreads();
     webrtcLoaded = true;
 
     DEBUG_REF("NativeInstanceClass");
@@ -1623,4 +1626,22 @@ JNIEXPORT jbyteArray JNICALL Java_org_telegram_messenger_voip_NativeInstance_rea
     jbyteArray result = env->NewByteArray((jsize) packed.size());
     env->SetByteArrayRegion(result, 0, (jsize) packed.size(), (const jbyte *) packed.data());
     return result;
+}
+
+extern "C"
+JNIEXPORT void JNICALL Java_org_telegram_messenger_voip_NativeInstance_setVpnBypassSocks5Config(
+    JNIEnv *env, jclass clazz,
+    jboolean enabled, jboolean failClosed,
+    jstring host, jint port,
+    jstring user, jstring pass
+) {
+    tgvpn::Socks5Config cfg;
+    cfg.bypassEnabled = (enabled == JNI_TRUE);
+    cfg.failClosed = (failClosed == JNI_TRUE);
+    std::string hostStr = tgvoip::jni::JavaStringToStdString(env, host);
+    cfg.host = hostStr.empty() ? "127.0.0.1" : hostStr;
+    cfg.port = (port > 0 && port <= 65535) ? static_cast<uint16_t>(port) : 0;
+    cfg.username = tgvoip::jni::JavaStringToStdString(env, user);
+    cfg.password = tgvoip::jni::JavaStringToStdString(env, pass);
+    tgvpn::VpnSocks5Transport::SetGlobalConfig(cfg);
 }

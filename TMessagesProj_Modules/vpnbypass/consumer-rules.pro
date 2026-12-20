@@ -1,0 +1,3 @@
+-keep class libxray.** { *; }
+-keep class go.** { *; }
+-keep class org.telegram.vpnbypass.** { *; }

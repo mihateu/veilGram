@@ -52,6 +52,8 @@ import org.telegram.utils.proxy.WebProxyTransport;
 import org.telegram.utils.proxy.ProxySettings;
 import org.telegram.ui.Components.VideoPlayer;
 import org.telegram.ui.LoginActivity;
+import org.telegram.vpnbypass.VpnBypassController;
+import org.telegram.vpnbypass.core.lifecycle.BypassLifecycleStateMachine;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -671,16 +673,20 @@ public class ConnectionsManager extends BaseController {
     }
 
     public void init(int version, int layer, int apiId, String deviceModel, String systemVersion, String appVersion, String langCode, String systemLangCode, String configPath, String logPath, String regId, String cFingerprint, int timezoneOffset, long userId, boolean userPremium, boolean enablePushConnection) {
-        final SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("mainconfig", Activity.MODE_PRIVATE);
-        final ProxySettings proxySettings = ProxySettings.fromSharedPreferences(preferences);
-        if (preferences.getBoolean("proxy_enabled", false) && proxySettings.isValid()) {
-            if (proxySettings.getType() == ProxySettings.Type.WEB) {
-                int localPort = WebProxyTransport.start(proxySettings.getAddress(), proxySettings.getSecret());
-                native_setProxySettings(currentAccount, "127.0.0.1", localPort != 0 ? localPort : 9, "", "",
-                        proxySettings.getSecret());
-            } else {
-                native_setProxySettings(currentAccount, proxySettings.getAddress(), proxySettings.getPort(),
-                        proxySettings.getUser(), proxySettings.getPassword(), proxySettings.getSecret());
+        if (VpnBypassController.getInstance().isBypassEnabled()) {
+            applyVpnBypassDirectiveToAccount(currentAccount, VpnBypassController.getInstance().getCurrentRoutingDirective());
+        } else {
+            final SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("mainconfig", Activity.MODE_PRIVATE);
+            final ProxySettings proxySettings = ProxySettings.fromSharedPreferences(preferences);
+            if (preferences.getBoolean("proxy_enabled", false) && proxySettings.isValid()) {
+                if (proxySettings.getType() == ProxySettings.Type.WEB) {
+                    int localPort = WebProxyTransport.start(proxySettings.getAddress(), proxySettings.getSecret());
+                    native_setProxySettings(currentAccount, "127.0.0.1", localPort != 0 ? localPort : 9, "", "",
+                            proxySettings.getSecret());
+                } else {
+                    native_setProxySettings(currentAccount, proxySettings.getAddress(), proxySettings.getPort(),
+                            proxySettings.getUser(), proxySettings.getPassword(), proxySettings.getSecret());
+                }
             }
         }
         String installer = "";
@@ -779,6 +785,10 @@ public class ConnectionsManager extends BaseController {
 
     public long getPauseTime() {
         return lastPauseTime;
+    }
+
+    public void checkVpnCandidateSocksProxy(int port, String user, String pass, RequestTimeDelegate delegate) {
+        native_checkProxy(currentAccount, "127.0.0.1", port, user != null ? user : "", pass != null ? pass : "", "", delegate);
     }
 
     public long checkProxy(ProxySettings settings, RequestTimeDelegate requestTimeDelegate) {
@@ -991,7 +1001,48 @@ public class ConnectionsManager extends BaseController {
         KeepAliveJob.startJob();
     }
 
+    public static void applyVpnBypassRouting() {
+        BypassLifecycleStateMachine.RoutingDirective directive = VpnBypassController.getInstance().getCurrentRoutingDirective();
+        if (directive.mode == BypassLifecycleStateMachine.RoutingMode.DIRECT) {
+            final SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("mainconfig", Activity.MODE_PRIVATE);
+            final ProxySettings proxySettings = ProxySettings.fromSharedPreferences(preferences);
+            final boolean manualEnabled = preferences.getBoolean("proxy_enabled", false) && proxySettings.isValid();
+            setProxySettings(manualEnabled, manualEnabled ? proxySettings : null);
+            return;
+        }
+        WebProxyTransport.stop();
+        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+            applyVpnBypassDirectiveToAccount(a, directive);
+        }
+    }
+
+    private static void applyVpnBypassDirectiveToAccount(int account, BypassLifecycleStateMachine.RoutingDirective directive) {
+        if (directive.mode == BypassLifecycleStateMachine.RoutingMode.LOCAL_SOCKS5 && directive.credentials != null) {
+            native_setProxySettings(
+                    account,
+                    directive.credentials.getHost(),
+                    directive.credentials.getSocksPort(),
+                    directive.credentials.getUsername(),
+                    directive.credentials.getPassword(),
+                    ""
+            );
+        } else {
+            native_setProxySettings(
+                    account,
+                    BypassLifecycleStateMachine.FAIL_CLOSED_HOST,
+                    BypassLifecycleStateMachine.FAIL_CLOSED_DISCARD_PORT,
+                    "",
+                    "",
+                    ""
+            );
+        }
+    }
+
     public static void setProxySettings(boolean enabled, ProxySettings settings) {
+        if (VpnBypassController.getInstance().isBypassEnabled()) {
+            applyVpnBypassRouting();
+            return;
+        }
         String address = "";
         int port = 0;
         String username = "";

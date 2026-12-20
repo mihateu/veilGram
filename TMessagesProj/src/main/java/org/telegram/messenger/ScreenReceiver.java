@@ -13,6 +13,8 @@ import android.content.Context;
 import android.content.Intent;
 
 import org.telegram.tgnet.ConnectionsManager;
+import org.telegram.ui.Components.ForegroundDetector;
+import org.telegram.vpnbypass.VpnBypassController;
 
 public class ScreenReceiver extends BroadcastReceiver {
 
@@ -31,6 +33,8 @@ public class ScreenReceiver extends BroadcastReceiver {
             ConnectionsManager.getInstance(UserConfig.selectedAccount).setAppPaused(false, true);
             ApplicationLoader.isScreenOn = true;
         }
+        ForegroundDetector detector = ForegroundDetector.getInstance();
+        VpnBypassController.getInstance().onAppVisibilityChanged(detector != null && detector.isForeground(), ApplicationLoader.isScreenOn);
         NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.screenStateChanged);
     }
 }

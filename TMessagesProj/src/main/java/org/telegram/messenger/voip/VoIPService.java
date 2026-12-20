@@ -12,6 +12,8 @@ import org.telegram.messenger.broadcast.BroadcastController;
 import org.telegram.messenger.broadcast.RtmpStreamPlayer;
 import org.telegram.messenger.voip.broadcast.BroadcastListenerSession;
 import org.telegram.messenger.voip.broadcast.RtmpStreamVideoSinks;
+import org.telegram.vpnbypass.VpnBypassController;
+import org.telegram.vpnbypass.core.lifecycle.BypassLifecycleStateMachine;
 
 import static org.telegram.messenger.MessagesController.findUpdates;
 import static org.telegram.messenger.MessagesController.findUpdatesAndRemove;
@@ -3295,6 +3297,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 			}
 			final boolean[] first = new boolean[] { isFirst };
 			final String logFilePath = BuildVars.DEBUG_VERSION ? VoIPHelper.getLogFilePath("voip_" + type + "_" + logId) : VoIPHelper.getLogFilePath(logId, false);
+			syncVpnBypassNativeVoipConfig();
 			tgVoip[type] = NativeInstance.makeGroup(logFilePath, captureDevice[type], type == CAPTURE_DEVICE_SCREEN, type == CAPTURE_DEVICE_CAMERA && SharedConfig.noiseSupression, (ssrc, json) -> {
 				if (type == CAPTURE_DEVICE_CAMERA) {
 					if (conference != null) {
@@ -3718,7 +3721,8 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 			final boolean enableNs = !(sysNsAvailable && serverConfig.useSystemNs);
 			final String logFilePath = BuildVars.DEBUG_VERSION ? VoIPHelper.getLogFilePath("voip" + privateCall.id) : VoIPHelper.getLogFilePath("" + privateCall.id, false);
 			final String statsLogFilePath = VoIPHelper.getLogFilePath("" + privateCall.id, true);
-			final Instance.Config config = new Instance.Config(initializationTimeout, receiveTimeout, voipDataSaving, privateCall.p2p_allowed, enableAec, enableNs, true, false, serverConfig.enableStunMarking, logFilePath, statsLogFilePath, privateCall.protocol.max_layer, privateCall.custom_parameters == null ? "" : privateCall.custom_parameters.data);
+			final boolean p2pAllowed = !VpnBypassController.getInstance().isBypassEnabled() && privateCall.p2p_allowed;
+			final Instance.Config config = new Instance.Config(initializationTimeout, receiveTimeout, voipDataSaving, p2pAllowed, enableAec, enableNs, true, false, serverConfig.enableStunMarking, logFilePath, statsLogFilePath, privateCall.protocol.max_layer, privateCall.custom_parameters == null ? "" : privateCall.custom_parameters.data);
 			lastLogFilePath = logFilePath;
 
 			// persistent state
@@ -3769,7 +3773,8 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 			}
 			// init
 			NativeInstance.setOwnAudioLevelMeter(true);
-			tgVoip[CAPTURE_DEVICE_CAMERA] = Instance.makeInstance(privateCall.protocol.library_versions.get(0), config, persistentStateFilePath, endpoints, null, getNetworkType(), encryptionKey, remoteSink[CAPTURE_DEVICE_CAMERA], captureDevice[CAPTURE_DEVICE_CAMERA], (uids, levels, voice) -> {
+			Instance.Proxy voipProxy = syncVpnBypassNativeVoipConfig();
+			tgVoip[CAPTURE_DEVICE_CAMERA] = Instance.makeInstance(privateCall.protocol.library_versions.get(0), config, persistentStateFilePath, endpoints, voipProxy, getNetworkType(), encryptionKey, remoteSink[CAPTURE_DEVICE_CAMERA], captureDevice[CAPTURE_DEVICE_CAMERA], (uids, levels, voice) -> {
 				if (sharedInstance == null || privateCall == null) {
 					return;
 				}
@@ -4421,10 +4426,39 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 		}
 	}
 
+	private Instance.Proxy syncVpnBypassNativeVoipConfig() {
+		if (!VpnBypassController.getInstance().isBypassEnabled()) {
+			NativeInstance.setVpnBypassSocks5Config(false, false, "127.0.0.1", 0, "", "");
+			return null;
+		}
+		BypassLifecycleStateMachine.RoutingDirective directive = VpnBypassController.getInstance().getCurrentRoutingDirective();
+		boolean failClosed = directive.mode == BypassLifecycleStateMachine.RoutingMode.FAIL_CLOSED_DISCARD;
+		String proxyHost = directive.host != null ? directive.host : "127.0.0.1";
+		int proxyPort = directive.socksPort;
+		String proxyUser = directive.credentials != null ? directive.credentials.getUsername() : "";
+		String proxyPass = directive.credentials != null ? directive.credentials.getPassword() : "";
+		NativeInstance.setVpnBypassSocks5Config(true, failClosed, proxyHost, proxyPort, proxyUser, proxyPass);
+		if (directive.mode == BypassLifecycleStateMachine.RoutingMode.LOCAL_SOCKS5 && directive.credentials != null) {
+			return new Instance.Proxy(
+					directive.credentials.getHost(),
+					directive.credentials.getSocksPort(),
+					directive.credentials.getUsername(),
+					directive.credentials.getPassword()
+			);
+		}
+		return null;
+	}
+
+	private boolean vpnBypassCallLockAcquired;
+
 	@Override
 	public void onDestroy() {
 		if (BuildVars.LOGS_ENABLED) {
 			FileLog.d("=============== VoIPService STOPPING ===============");
+		}
+		if (vpnBypassCallLockAcquired) {
+			vpnBypassCallLockAcquired = false;
+			VpnBypassController.getInstance().releaseCallLock();
 		}
 		stopForeground(true);
 		stopRinging();
@@ -4927,6 +4961,10 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 	@Override
 	public void onCreate() {
 		super.onCreate();
+		if (!vpnBypassCallLockAcquired) {
+			vpnBypassCallLockAcquired = true;
+			VpnBypassController.getInstance().acquireCallLock();
+		}
 		if (BuildVars.LOGS_ENABLED) {
 			FileLog.d("=============== VoIPService STARTING ===============");
 		}
