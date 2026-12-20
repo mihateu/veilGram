@@ -16,10 +16,7 @@ public:
 
 class StaticThreads {
 public:
-    static std::shared_ptr<Threads>& getThreads() {
-        static std::shared_ptr<Threads> instance;
-        return instance;
-    }
+    static std::shared_ptr<Threads>& getThreads();
 };
 
 } // namespace tgcalls

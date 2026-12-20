@@ -404,7 +404,7 @@ TEST(AuthSuccessAndConnectIPv4) {
 
     tgvpn::Socks5Config cfg;
     cfg.bypassEnabled = true;
-    cfg.failClosed = true;
+    cfg.failClosed = false;
     cfg.host = "127.0.0.1";
     cfg.port = server.port();
     cfg.username = "tguser";
@@ -433,7 +433,7 @@ TEST(AuthWrongPasswordRejected) {
 
     tgvpn::Socks5Config cfg;
     cfg.bypassEnabled = true;
-    cfg.failClosed = true;
+    cfg.failClosed = false;
     cfg.host = "127.0.0.1";
     cfg.port = server.port();
     cfg.username = "tguser";
@@ -456,7 +456,7 @@ TEST(ConnectIPv6Target) {
 
     tgvpn::Socks5Config cfg;
     cfg.bypassEnabled = true;
-    cfg.failClosed = true;
+    cfg.failClosed = false;
     cfg.host = "127.0.0.1";
     cfg.port = server.port();
     cfg.username = "u1";
@@ -485,7 +485,7 @@ TEST(UdpAssociateZeroBindAddrRewriteIPv4AndIPv6) {
 
         tgvpn::Socks5Config cfg;
         cfg.bypassEnabled = true;
-        cfg.failClosed = true;
+        cfg.failClosed = false;
         cfg.host = "127.0.0.1";
         cfg.port = server.port();
         cfg.username = "u_udp";
@@ -565,11 +565,23 @@ TEST(UdpDatagramCodecRejectsMalformedAndFragmented) {
 }
 
 TEST(FailClosedRefusesDirectSockets) {
+    // Task 7 fail-closed sentinel: bypassEnabled=true, failClosed=true, port=9 (or 0)
     tgvpn::Socks5Config cfg;
     cfg.bypassEnabled = true;
     cfg.failClosed = true;
     cfg.host = "127.0.0.1";
-    cfg.port = 0; // Unconfigured proxy port
+    cfg.port = 9;
+
+    auto tcpDiscard = tgvpn::VpnSocks5Transport::OpenTcpConnect(cfg, "127.0.0.1", 80, 500);
+    EXPECT_TRUE(tcpDiscard.fd < 0);
+    EXPECT_EQ(ENETUNREACH, tcpDiscard.errNo);
+
+    auto udpDiscard = tgvpn::VpnSocks5Transport::OpenUdpAssociateSession(cfg, 500);
+    EXPECT_FALSE(udpDiscard.session.IsValid());
+    EXPECT_EQ(ENETUNREACH, udpDiscard.errNo);
+
+    cfg.failClosed = false;
+    cfg.port = 0; // Unconfigured proxy port also fails closed
 
     auto tcpRes = tgvpn::VpnSocks5Transport::OpenTcpConnect(cfg, "127.0.0.1", 80, 500);
     EXPECT_TRUE(tcpRes.fd < 0);
@@ -586,21 +598,22 @@ TEST(FailClosedRefusesDirectSockets) {
     EXPECT_TRUE(nonLoopback.fd < 0);
     EXPECT_TRUE(nonLoopback.errNo != 0);
 
-    // SocketServer fail-closed check
+    // SocketServer fail-closed check (failClosed=true, port=9)
     cfg.host = "127.0.0.1";
-    cfg.port = 0;
+    cfg.failClosed = true;
+    cfg.port = 9;
     tgvpn::VpnSocks5SocketServer ss(webrtc::SocketServer::CreateDefault(), cfg);
     std::unique_ptr<webrtc::Socket> sock(ss.CreateSocket(AF_INET, SOCK_DGRAM));
     EXPECT_TRUE(sock != nullptr);
     const uint8_t rtp[4] = {1, 2, 3, 4};
     int sent = sock->SendTo(rtp, sizeof(rtp), webrtc::SocketAddress("198.51.100.1", 1234));
     EXPECT_EQ(-1, sent);
-    EXPECT_TRUE(sock->GetError() == ENETUNREACH || sock->GetError() == ECONNREFUSED);
+    EXPECT_EQ(ENETUNREACH, sock->GetError());
 
     std::unique_ptr<webrtc::Socket> tcpSock(ss.CreateSocket(AF_INET, SOCK_STREAM));
     EXPECT_TRUE(tcpSock != nullptr);
     EXPECT_EQ(-1, tcpSock->Connect(webrtc::SocketAddress("198.51.100.1", 443)));
-    EXPECT_TRUE(tcpSock->GetError() == ENETUNREACH || tcpSock->GetError() == ECONNREFUSED);
+    EXPECT_EQ(ENETUNREACH, tcpSock->GetError());
 }
 
 TEST(SocketServerBypassDisabledDelegatesDirectly) {
@@ -637,7 +650,7 @@ TEST(SocketServerProxiedTcpConnectAndStream) {
 
     tgvpn::Socks5Config cfg;
     cfg.bypassEnabled = true;
-    cfg.failClosed = true;
+    cfg.failClosed = false;
     cfg.host = "127.0.0.1";
     cfg.port = server.port();
     cfg.username = "voip";
@@ -685,7 +698,7 @@ TEST(SocketServerProxiedUdpSendToAndRecvFrom) {
 
     tgvpn::Socks5Config cfg;
     cfg.bypassEnabled = true;
-    cfg.failClosed = true;
+    cfg.failClosed = false;
     cfg.host = "127.0.0.1";
     cfg.port = server.port();
     cfg.username = "voip_u";
@@ -730,7 +743,7 @@ TEST(SocketServerConnectedUdpAndDynamicGlobalConfig) {
 
     tgvpn::Socks5Config cfg;
     cfg.bypassEnabled = true;
-    cfg.failClosed = true;
+    cfg.failClosed = false;
     cfg.host = "127.0.0.1";
     cfg.port = server.port();
     cfg.username = "dyn_u";
@@ -784,7 +797,7 @@ TEST(SocketServerFailClosedWhenProxyUnreachableOrBadAuth) {
 
     tgvpn::Socks5Config cfg;
     cfg.bypassEnabled = true;
-    cfg.failClosed = true;
+    cfg.failClosed = false;
     cfg.host = "127.0.0.1";
     cfg.port = closedPort;
     cfg.username = "u";
@@ -828,11 +841,80 @@ TEST(SocketServerFailClosedWhenProxyUnreachableOrBadAuth) {
     server.Stop();
 }
 
+TEST(SocketServerBindLanInterfaceIpProxiesOverLoopback) {
+    MockSocks5Server server("lan_u", "lan_p", BindReplyMode::ZeroIpv4);
+    EXPECT_TRUE(server.Start());
+
+    tgvpn::Socks5Config cfg;
+    cfg.bypassEnabled = true;
+    cfg.failClosed = false;
+    cfg.host = "127.0.0.1";
+    cfg.port = server.port();
+    cfg.username = "lan_u";
+    cfg.password = "lan_p";
+
+    tgvpn::VpnSocks5SocketServer ss(webrtc::SocketServer::CreateDefault(), cfg);
+
+    // UDP socket bound to Android wlan0 IPv4 address (192.168.1.45:0)
+    std::unique_ptr<webrtc::Socket> udp(ss.CreateSocket(AF_INET, SOCK_DGRAM));
+    EXPECT_TRUE(udp != nullptr);
+    EXPECT_EQ(0, udp->Bind(webrtc::SocketAddress("192.168.1.45", 0)));
+    webrtc::SocketAddress udpLocal = udp->GetLocalAddress();
+    EXPECT_EQ(std::string("192.168.1.45"), udpLocal.ipaddr().ToString());
+    EXPECT_TRUE(udpLocal.port() > 0);
+
+    const uint8_t rtp[4] = {0x80, 0x70, 0x01, 0x02};
+    EXPECT_EQ(4, udp->SendTo(rtp, sizeof(rtp), webrtc::SocketAddress("203.0.113.99", 18000)));
+    webrtc::Buffer buf;
+    webrtc::Socket::ReceiveBuffer recvBuf(buf);
+    int recvd = -1;
+    for (int i = 0; i < 100 && recvd < 0; ++i) {
+        ss.Wait(webrtc::TimeDelta::Millis(20), true);
+        recvd = udp->RecvFrom(recvBuf);
+    }
+    EXPECT_EQ(4, recvd);
+    EXPECT_TRUE(std::memcmp(rtp, buf.data(), 4) == 0);
+    udp->Close();
+
+    // TCP socket bound to Android wlan0 IPv4 address (192.168.1.45:0)
+    std::unique_ptr<webrtc::Socket> tcp(ss.CreateSocket(AF_INET, SOCK_STREAM));
+    EXPECT_TRUE(tcp != nullptr);
+    EXPECT_EQ(0, tcp->Bind(webrtc::SocketAddress("192.168.1.45", 0)));
+    EXPECT_EQ(std::string("192.168.1.45"), tcp->GetLocalAddress().ipaddr().ToString());
+    EXPECT_TRUE(tcp->GetLocalAddress().port() > 0);
+
+    bool connected = false;
+    tcp->SubscribeConnectEvent(tcp.get(), [&](webrtc::Socket*) { connected = true; });
+    EXPECT_EQ(0, tcp->Connect(webrtc::SocketAddress("198.51.100.88", 443)));
+    for (int i = 0; i < 100 && !connected; ++i) {
+        ss.Wait(webrtc::TimeDelta::Millis(20), true);
+    }
+    EXPECT_TRUE(connected);
+    EXPECT_EQ(3, tcp->Send("SYN", 3));
+    char echo[16];
+    int got = -1;
+    for (int i = 0; i < 100 && got < 0; ++i) {
+        ss.Wait(webrtc::TimeDelta::Millis(20), true);
+        got = tcp->Recv(echo, sizeof(echo), nullptr);
+    }
+    EXPECT_EQ(3, got);
+    EXPECT_TRUE(std::memcmp("SYN", echo, 3) == 0);
+
+    tcp->Close();
+    server.Stop();
+}
+
 TEST(InstallProxiedStaticThreadsIdempotent) {
-    tgcalls::StaticThreads::getThreads().reset();
+    // Mirror real tgcalls::StaticThreads::getThreads(), which starts non-null.
+    auto initial = tgcalls::StaticThreads::getThreads();
+    EXPECT_TRUE(initial != nullptr);
+    EXPECT_TRUE(dynamic_cast<tgvpn::VpnSocks5SocketServer*>(
+                    initial->getNetworkThread()->socketserver()) == nullptr);
+
     tgvpn::InstallProxiedStaticThreads();
     auto first = tgcalls::StaticThreads::getThreads();
     EXPECT_TRUE(first != nullptr);
+    EXPECT_TRUE(first.get() != initial.get());
     EXPECT_TRUE(first->getNetworkThread() != nullptr);
     EXPECT_TRUE(first->getMediaThread() != nullptr);
     EXPECT_EQ(first->getNetworkThread(), first->getWorkerThread());
@@ -843,8 +925,6 @@ TEST(InstallProxiedStaticThreadsIdempotent) {
     tgvpn::InstallProxiedStaticThreads();
     auto second = tgcalls::StaticThreads::getThreads();
     EXPECT_EQ(first.get(), second.get());
-
-    tgcalls::StaticThreads::getThreads().reset();
 }
 
 int main() {

@@ -69,6 +69,9 @@ public:
         if (!inner_) {
             return {};
         }
+        if (hasVirtualLocalAddr_) {
+            return virtualLocalAddr_;
+        }
         return inner_->GetLocalAddress();
     }
 
@@ -81,17 +84,33 @@ public:
             err_ = ENETUNREACH;
             return -1;
         }
-        webrtc::SocketAddress bindAddr = addr;
-        if (proxyFamily_ == AF_INET && addr.family() == AF_INET6) {
-            bindAddr = webrtc::SocketAddress("127.0.0.1", addr.port());
-        } else if (proxyFamily_ == AF_INET6 && addr.family() == AF_INET) {
-            bindAddr = webrtc::SocketAddress("::1", addr.port());
+        const char* loopbackIp = (proxyFamily_ == AF_INET6) ? "::1" : "127.0.0.1";
+        int rc = -1;
+        const std::string requestedHost = ExtractTargetHost(addr);
+        if (addr.port() > 0 && VpnSocks5Transport::IsLoopbackHost(requestedHost)) {
+            rc = inner_->Bind(webrtc::SocketAddress(loopbackIp, addr.port()));
+            if (rc < 0 && inner_->GetError() == EADDRINUSE) {
+                rc = inner_->Bind(webrtc::SocketAddress(loopbackIp, 0));
+            }
+        } else {
+            rc = inner_->Bind(webrtc::SocketAddress(loopbackIp, 0));
         }
-        int rc = inner_->Bind(bindAddr);
         if (rc < 0) {
             err_ = inner_->GetError();
+            return rc;
         }
-        return rc;
+        const uint16_t boundPort = inner_->GetLocalAddress().port();
+        if (!addr.ipaddr().IsNil()) {
+            virtualLocalAddr_ = webrtc::SocketAddress(addr.ipaddr(), boundPort);
+            hasVirtualLocalAddr_ = true;
+        } else if (!addr.IsNil()) {
+            virtualLocalAddr_ = webrtc::SocketAddress(addr.hostname(), boundPort);
+            hasVirtualLocalAddr_ = true;
+        } else {
+            hasVirtualLocalAddr_ = false;
+        }
+        err_ = 0;
+        return 0;
     }
 
     int Connect(const webrtc::SocketAddress& addr) override {
@@ -138,6 +157,8 @@ public:
                 tcpState_ = TcpState::Failed;
                 return -1;
             }
+        } else if (inner_->GetState() == CS_CONNECTED && tcpState_ == TcpState::TcpConnecting) {
+            OnInnerConnect();
         }
         return 0;
     }
@@ -608,6 +629,8 @@ private:
     int proxyFamily_;
     int err_ = 0;
     webrtc::SocketAddress remoteAddr_;
+    webrtc::SocketAddress virtualLocalAddr_;
+    bool hasVirtualLocalAddr_ = false;
 
     // UDP ASSOCIATE state
     UdpAssociateSession udpSession_;
@@ -740,7 +763,7 @@ void InstallProxiedStaticThreads() {
     static std::mutex installMutex;
     std::lock_guard<std::mutex> lock(installMutex);
     auto& slot = tgcalls::StaticThreads::getThreads();
-    if (!slot) {
+    if (dynamic_cast<ProxiedStaticThreads*>(slot.get()) == nullptr) {
         slot = std::make_shared<ProxiedStaticThreads>();
     }
 }

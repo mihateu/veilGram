@@ -1,5 +1,6 @@
 #include "rtc_base/socket_server.h"
 #include "rtc_base/thread.h"
+#include "tgcalls/StaticThreads.h"
 
 #include <arpa/inet.h>
 #include <cerrno>
@@ -378,3 +379,35 @@ std::unique_ptr<SocketServer> SocketServer::CreateDefault() {
 }
 
 } // namespace webrtc
+
+namespace tgcalls {
+namespace {
+
+class DefaultMockThreads final : public Threads {
+public:
+    DefaultMockThreads() {
+        network_ = webrtc::Thread::Create();
+        network_->SetName("tgc-default-net", nullptr);
+        network_->Start();
+        media_ = webrtc::Thread::Create();
+        media_->SetName("tgc-default-media", nullptr);
+        media_->Start();
+    }
+
+    webrtc::Thread* getNetworkThread() override { return network_.get(); }
+    webrtc::Thread* getMediaThread() override { return media_.get(); }
+    webrtc::Thread* getWorkerThread() override { return network_.get(); }
+
+private:
+    std::unique_ptr<webrtc::Thread> network_;
+    std::unique_ptr<webrtc::Thread> media_;
+};
+
+} // namespace
+
+std::shared_ptr<Threads>& StaticThreads::getThreads() {
+    static std::shared_ptr<Threads> instance = std::make_shared<DefaultMockThreads>();
+    return instance;
+}
+
+} // namespace tgcalls

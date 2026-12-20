@@ -35,6 +35,10 @@ public:
         return family_ == AF_UNSPEC ? std::string() : ip_;
     }
 
+    bool IsNil() const {
+        return family_ == AF_UNSPEC;
+    }
+
     bool operator==(const IPAddress& other) const {
         return family_ == other.family_ && ip_ == other.ip_;
     }
@@ -49,6 +53,8 @@ public:
     SocketAddress() = default;
     SocketAddress(const std::string& hostname, int port)
         : hostname_(hostname), ip_(hostname), port_(static_cast<uint16_t>(port)) {}
+    SocketAddress(const IPAddress& ip, int port)
+        : hostname_(ip.ToString()), ip_(ip), port_(static_cast<uint16_t>(port)) {}
 
     const IPAddress& ipaddr() const {
         return ip_;

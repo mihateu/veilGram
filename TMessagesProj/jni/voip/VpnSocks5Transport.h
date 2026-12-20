@@ -9,7 +9,7 @@ namespace tgvpn {
 
 struct Socks5Config {
     bool bypassEnabled = false;
-    bool failClosed = true;
+    bool failClosed = false;
     std::string host = "127.0.0.1";
     uint16_t port = 0;
     std::string username;

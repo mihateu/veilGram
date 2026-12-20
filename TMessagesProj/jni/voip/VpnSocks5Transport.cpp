@@ -434,7 +434,7 @@ bool VpnSocks5Transport::IsLoopbackHost(const std::string& host) {
 }
 
 bool VpnSocks5Transport::ValidateConfig(const Socks5Config& cfg, int& outErrNo) {
-    if (!cfg.bypassEnabled || cfg.port == 0) {
+    if (!cfg.bypassEnabled || cfg.failClosed || cfg.port == 0) {
         outErrNo = ENETUNREACH;
         return false;
     }

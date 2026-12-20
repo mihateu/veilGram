@@ -114,7 +114,7 @@ func FreeMemory() {
 }
 
 // MeasureTcpRtt dials host:port over TCP and returns the connect latency in ms, or -1 on error.
-func MeasureTcpRtt(host string, port int, timeoutMs int) int64 {
+func MeasureTcpRtt(host string, port int32, timeoutMs int32) int64 {
 	if host == "" || port < 1 || port > 65535 {
 		return -1
 	}
@@ -122,7 +122,7 @@ func MeasureTcpRtt(host string, port int, timeoutMs int) int64 {
 		timeoutMs = 3000
 	}
 
-	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	addr := net.JoinHostPort(host, strconv.Itoa(int(port)))
 	timeout := time.Duration(timeoutMs) * time.Millisecond
 	start := time.Now()
 	conn, err := net.DialTimeout("tcp", addr, timeout)
@@ -140,7 +140,7 @@ func MeasureTcpRtt(host string, port int, timeoutMs int) int64 {
 
 // VerifySocks5UdpAssociate performs an RFC 1928 + RFC 1929 SOCKS5 UDP ASSOCIATE
 // handshake against 127.0.0.1:port to verify local UDP relay readiness.
-func VerifySocks5UdpAssociate(port int, user string, pass string, timeoutMs int) bool {
+func VerifySocks5UdpAssociate(port int32, user string, pass string, timeoutMs int32) bool {
 	if port < 1 || port > 65535 || len(user) > 255 || len(pass) > 255 {
 		return false
 	}
@@ -149,7 +149,7 @@ func VerifySocks5UdpAssociate(port int, user string, pass string, timeoutMs int)
 	}
 
 	timeout := time.Duration(timeoutMs) * time.Millisecond
-	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port)))
 	conn, err := net.DialTimeout("tcp", addr, timeout)
 	if err != nil {
 		return false
