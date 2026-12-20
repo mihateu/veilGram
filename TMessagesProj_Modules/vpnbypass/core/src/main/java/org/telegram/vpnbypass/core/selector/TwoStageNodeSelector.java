@@ -199,6 +199,10 @@ public final class TwoStageNodeSelector {
         boolean currentReachedInPhase1 = currentHealthy
                 && phase1ReachableIds.contains(currentActiveNode.getId());
 
+        if (Thread.currentThread().isInterrupted()) {
+            return emptyFailure(Collections.<String>emptyList());
+        }
+
         Map<String, TunnelCheckResult> phase2Results = runPhase2Verify(topCandidates);
         List<String> newlyBlocked = new ArrayList<>();
         List<VerifiedCandidate> verified = new ArrayList<>();

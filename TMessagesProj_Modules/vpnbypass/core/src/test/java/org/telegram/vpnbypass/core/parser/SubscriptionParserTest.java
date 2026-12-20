@@ -196,17 +196,18 @@ public class SubscriptionParserTest {
                 + "\"outbounds\":["
                 + "  {\"tag\":\"direct\",\"protocol\":\"freedom\"},"
                 + "  {\"tag\":\"block\",\"protocol\":\"blackhole\"},"
-                + "  {\"tag\":\"bad-tls\",\"protocol\":\"trojan\",\"settings\":{\"servers\":[{\"address\":\"198.51.100.1\",\"port\":443,\"password\":\"pw\"}]},\"streamSettings\":{\"network\":\"tcp\",\"security\":\"tls\",\"tlsSettings\":{\"allowInsecure\":true}}},"
+                + "  {\"tag\":\"insecure-tls\",\"protocol\":\"trojan\",\"settings\":{\"servers\":[{\"address\":\"198.51.100.1\",\"port\":443,\"password\":\"pw\"}]},\"streamSettings\":{\"network\":\"tcp\",\"security\":\"tls\",\"tlsSettings\":{\"allowInsecure\":true}}},"
                 + "  {\"tag\":\"proxy\",\"protocol\":\"hysteria\",\"settings\":{\"version\":2,\"address\":\"198.51.100.70\",\"port\":8443},"
                 + "   \"streamSettings\":{\"network\":\"hysteria\",\"security\":\"tls\",\"tlsSettings\":{\"serverName\":\"hy.example.com\",\"alpn\":[\"h3\"],\"allowInsecure\":false},"
                 + "   \"hysteriaSettings\":{\"version\":2,\"auth\":\"hyPass\"},"
-                + "   \"finalmask\":{\"udp\":[{\"type\":\"salamander\",\"settings\":{\"password\":\"salPw\"}},{\"type\":\"udphop\",\"settings\":{\"mode\":\"intervallocal,intervalremote\",\"interval\":20,\"remotePorts\":\"30000-31000\"}}],\"quicParams\":{\"congestion\":\"brutal\",\"brutalUp\":\"80 mbps\",\"brutalDown\":\"150 mbps\"}}}}"
+                + "   \"finalmask\":{\"udp\":[{\"type\":\"salamander\",\"settings\":{\"password\":\"salPw\"}}],\"quicParams\":{\"congestion\":\"brutal\",\"brutalUp\":\"80 mbps\",\"brutalDown\":\"150 mbps\",\"udpHop\":{\"ports\":\"30000-31000\",\"interval\":20}}}}}"
                 + "]"
                 + "}";
 
         List<OutboundNode> objNodes = SubscriptionParser.parse(configObjJson.getBytes(StandardCharsets.UTF_8));
-        assertEquals(1, objNodes.size());
-        OutboundNode hy2 = objNodes.get(0);
+        assertEquals(2, objNodes.size());
+        assertTrue(objNodes.get(0).isAllowInsecure());
+        OutboundNode hy2 = objNodes.get(1);
         assertEquals("JSON-HY2", hy2.getDisplayName());
         assertEquals(OutboundNode.Protocol.HYSTERIA2, hy2.getProtocol());
         assertEquals("salamander", hy2.getObfsType());
@@ -221,14 +222,14 @@ public class SubscriptionParserTest {
                 + "{\"tag\":\"Raw-VLESS\",\"protocol\":\"vless\",\"settings\":{\"vnext\":[{\"address\":\"198.51.100.71\",\"port\":443,\"users\":[{\"id\":\"550e8400-e29b-41d4-a716-446655440000\",\"encryption\":\"none\"}]}]},\"streamSettings\":{\"network\":\"xhttp\",\"security\":\"reality\",\"realitySettings\":{\"serverName\":\"www.example.com\",\"fingerprint\":\"chrome\",\"publicKey\":\"" + VALID_32B_PBK_URL + "\",\"shortId\":\"abcd\"},\"xhttpSettings\":{\"path\":\"/xh\",\"mode\":\"packet-up\",\"extra\":{\"xPaddingBytes\":\"100-200\",\"downloadSettings\":{\"address\":\"127.0.0.1\"}}}}}"
                 + "]";
         List<OutboundNode> arrayNodes = SubscriptionParser.parse(jsonArray.getBytes(StandardCharsets.UTF_8));
-        assertEquals(2, arrayNodes.size());
-        assertEquals("Raw-VLESS", arrayNodes.get(1).getDisplayName());
-        assertEquals(OutboundNode.Transport.XHTTP, arrayNodes.get(1).getTransport());
-        assertFalse(arrayNodes.get(1).getXhttpExtraJson().contains("downloadSettings"));
+        assertEquals(3, arrayNodes.size());
+        assertEquals("Raw-VLESS", arrayNodes.get(2).getDisplayName());
+        assertEquals(OutboundNode.Transport.XHTTP, arrayNodes.get(2).getTransport());
+        assertFalse(arrayNodes.get(2).getXhttpExtraJson().contains("downloadSettings"));
 
         String b64Json = Base64Compat.encode(jsonArray.getBytes(StandardCharsets.UTF_8));
         List<OutboundNode> b64Nodes = SubscriptionParser.parse(b64Json.getBytes(StandardCharsets.UTF_8));
-        assertEquals(2, b64Nodes.size());
+        assertEquals(3, b64Nodes.size());
     }
 
     @Test
@@ -288,16 +289,18 @@ public class SubscriptionParserTest {
                 + "        pre-shared-key: peerPsk\n";
 
         List<OutboundNode> nodes = SubscriptionParser.parse(yaml.getBytes(StandardCharsets.UTF_8));
-        assertEquals(4, nodes.size());
+        assertEquals(5, nodes.size());
         assertEquals("Clash-VLESS", nodes.get(0).getDisplayName());
         assertEquals(OutboundNode.Transport.HTTPUPGRADE, nodes.get(0).getTransport());
         assertEquals("Clash-XHTTP", nodes.get(1).getDisplayName());
         assertEquals("stream-one", nodes.get(1).getXhttpMode());
         assertTrue(nodes.get(1).getXhttpExtraJson().contains("xPaddingBytes"));
         assertFalse(nodes.get(1).getXhttpExtraJson().contains("downloadSettings"));
-        assertEquals("Clash-HY2", nodes.get(2).getDisplayName());
-        assertEquals("Clash-WG", nodes.get(3).getDisplayName());
-        assertEquals("peerPsk", nodes.get(3).getPreSharedKey());
+        assertEquals("Clash-Insecure", nodes.get(2).getDisplayName());
+        assertTrue(nodes.get(2).isAllowInsecure());
+        assertEquals("Clash-HY2", nodes.get(3).getDisplayName());
+        assertEquals("Clash-WG", nodes.get(4).getDisplayName());
+        assertEquals("peerPsk", nodes.get(4).getPreSharedKey());
 
         String aliasBomb = ""
                 + "proxies:\n"
@@ -318,8 +321,6 @@ public class SubscriptionParserTest {
                         .getBytes(StandardCharsets.UTF_8));
 
         String badNodes = ""
-                + "vless://550e8400-e29b-41d4-a716-446655440000@198.51.100.10:443?security=tls&allowInsecure=true#Insecure1\n"
-                + "hy2://pass@198.51.100.10:443?insecure=1#Insecure2\n"
                 + "vless://550e8400-e29b-41d4-a716-446655440000@127.0.0.1:443?security=tls#Loopback4\n"
                 + "vless://550e8400-e29b-41d4-a716-446655440000@[::1]:443?security=tls#Loopback6\n"
                 + "vless://550e8400-e29b-41d4-a716-446655440000@localhost:443?security=tls#Localhost\n"
@@ -340,7 +341,8 @@ public class SubscriptionParserTest {
                 + "vless://550e8400-e29b-41d4-a716-446655440000@[::]:443?security=tls#Wildcard6\n"
                 + "vless://550e8400-e29b-41d4-a716-446655440000@198.51.100.10:0?security=tls#BadPort0\n"
                 + "vless://550e8400-e29b-41d4-a716-446655440000@198.51.100.10:70000?security=tls#BadPort70000\n"
-                + "vless://550e8400-e29b-41d4-a716-446655440000@198.51.100.10:443?security=reality&pbk=" + VALID_32B_PBK_URL + "&sid=abc#OddShortId\n"
+                + "vless://550e8400-e29b-41d4-a716-446655440000@198.51.100.10:443?security=reality&pbk=" + VALID_32B_PBK_URL + "&sid=zzzz#NonHexShortId\n"
+                + "vless://550e8400-e29b-41d4-a716-446655440000@198.51.100.10:443?security=reality&pbk=" + VALID_32B_PBK_URL + "&sid=0123456789abcdef0#TooLongShortId\n"
                 + "vless://550e8400-e29b-41d4-a716-446655440000@198.51.100.10:443?security=reality&pbk=tooShort&sid=ab12#ShortPbk\n"
                 + "vless://550e8400-e29b-41d4-a716-446655440000@198.51.100.10:443?type=ws&security=tls&flow=xtls-rprx-vision#FlowOnWs\n"
                 + "vmess://" + badVmessAid + "\n";
@@ -375,5 +377,105 @@ public class SubscriptionParserTest {
                 .credential("550e8400-e29b-41d4-a716-446655440000")
                 .build();
         assertEquals(lowerHost.getId(), upperHost.getId());
+    }
+
+    @Test
+    public void parse_emptyXhttpExtraOddShortIdAndAllowInsecurePolicy() {
+        String sub = ""
+                + "vless://550e8400-e29b-41d4-a716-446655440000@198.51.100.10:443"
+                + "?type=xhttp&security=reality&sni=www.example.com&fp=chrome&pbk=" + VALID_32B_PBK_URL
+                + "&sid=abc&allowInsecure=1&extra=#XhttpEmptyExtra\n"
+                + "vless://550e8400-e29b-41d4-a716-446655440001@198.51.100.11:443?security=tls&allowInsecure=1#TlsInsecure\n"
+                + "hy2://pass@198.51.100.12:8443?insecure=1#Hy2Insecure\n";
+
+        List<OutboundNode> nodes = SubscriptionParser.parse(sub.getBytes(StandardCharsets.UTF_8));
+        assertEquals(3, nodes.size());
+
+        OutboundNode realityNode = nodes.get(0);
+        assertEquals(OutboundNode.Transport.XHTTP, realityNode.getTransport());
+        assertEquals("abc", realityNode.getRealityShortId());
+        assertEquals(null, realityNode.getXhttpExtraJson());
+        assertFalse("allowInsecure must be forced false on REALITY", realityNode.isAllowInsecure());
+
+        assertTrue(nodes.get(1).isAllowInsecure());
+        assertTrue(nodes.get(2).isAllowInsecure());
+    }
+
+    @Test
+    public void parse_singboxJsonSubscription() {
+        String singboxJson = "{"
+                + "\"outbounds\":["
+                + "  {\"type\":\"direct\",\"tag\":\"direct\"},"
+                + "  {\"type\":\"selector\",\"tag\":\"proxy\",\"outbounds\":[\"SB-VLESS\"]},"
+                + "  {\"type\":\"vless\",\"tag\":\"SB-VLESS\",\"server\":\"198.51.100.80\",\"server_port\":443,"
+                + "   \"uuid\":\"550e8400-e29b-41d4-a716-446655440000\",\"flow\":\"xtls-rprx-vision\","
+                + "   \"tls\":{\"enabled\":true,\"server_name\":\"sb.example.com\",\"insecure\":true,"
+                + "   \"utls\":{\"enabled\":true,\"fingerprint\":\"chrome\"},"
+                + "   \"reality\":{\"enabled\":true,\"public_key\":\"" + VALID_32B_PBK_URL + "\",\"short_id\":\"1a\"}}},"
+                + "  {\"type\":\"hysteria2\",\"tag\":\"SB-HY2\",\"server\":\"198.51.100.81\",\"server_port\":8443,"
+                + "   \"password\":\"hyPw\",\"up_mbps\":50,\"down_mbps\":120,"
+                + "   \"obfs\":{\"type\":\"salamander\",\"password\":\"salPw\"},"
+                + "   \"server_ports\":[\"20000:25000\"],\"hop_interval\":\"30s\","
+                + "   \"tls\":{\"enabled\":true,\"server_name\":\"hy.example.com\",\"alpn\":[\"h3\"],\"insecure\":false}},"
+                + "  {\"type\":\"trojan\",\"tag\":\"SB-WS\",\"server\":\"198.51.100.82\",\"server_port\":443,"
+                + "   \"password\":\"trPw\",\"transport\":{\"type\":\"ws\",\"path\":\"/ws\",\"headers\":{\"Host\":\"ws.example.com\"}},"
+                + "   \"tls\":{\"enabled\":true,\"server_name\":\"ws.example.com\"}},"
+                + "  {\"type\":\"shadowsocks\",\"tag\":\"SB-SS\",\"server\":\"198.51.100.83\",\"server_port\":8388,"
+                + "   \"method\":\"aes-256-gcm\",\"password\":\"ssPw\"},"
+                + "  {\"type\":\"vmess\",\"tag\":\"SB-VMESS\",\"server\":\"198.51.100.84\",\"server_port\":443,"
+                + "   \"uuid\":\"550e8400-e29b-41d4-a716-446655440010\",\"security\":\"auto\",\"alter_id\":0,"
+                + "   \"transport\":{\"type\":\"grpc\",\"service_name\":\"grpcSvc\"},"
+                + "   \"tls\":{\"enabled\":true,\"server_name\":\"vm.example.com\"}},"
+                + "  {\"type\":\"wireguard\",\"tag\":\"SB-WG\",\"server\":\"198.51.100.85\",\"server_port\":51820,"
+                + "   \"private_key\":\"privK\",\"peer_public_key\":\"pubK\",\"local_address\":[\"10.0.0.2/32\"],\"mtu\":1400,\"reserved\":[1,2,3]}"
+                + "]"
+                + "}";
+
+        List<OutboundNode> nodes = SubscriptionParser.parse(singboxJson.getBytes(StandardCharsets.UTF_8));
+        assertEquals(6, nodes.size());
+
+        OutboundNode vless = nodes.get(0);
+        assertEquals("SB-VLESS", vless.getDisplayName());
+        assertEquals(OutboundNode.Security.REALITY, vless.getSecurity());
+        assertFalse(vless.isAllowInsecure());
+        assertEquals("xtls-rprx-vision", vless.getFlow());
+        assertEquals("chrome", vless.getFingerprint());
+        assertEquals("1a", vless.getRealityShortId());
+
+        OutboundNode hy2 = nodes.get(1);
+        assertEquals(OutboundNode.Protocol.HYSTERIA2, hy2.getProtocol());
+        assertEquals("salamander", hy2.getObfsType());
+        assertEquals(50, hy2.getUpMbps());
+        assertEquals(120, hy2.getDownMbps());
+        assertEquals(30, hy2.getHopInterval());
+
+        OutboundNode trojan = nodes.get(2);
+        assertEquals(OutboundNode.Transport.WS, trojan.getTransport());
+        assertEquals("/ws", trojan.getPath());
+        assertEquals("ws.example.com", trojan.getHostHeader());
+
+        assertEquals(OutboundNode.Protocol.SHADOWSOCKS, nodes.get(3).getProtocol());
+        assertEquals(OutboundNode.Transport.GRPC, nodes.get(4).getTransport());
+        assertEquals("grpcSvc", nodes.get(4).getServiceName());
+        assertEquals(OutboundNode.Protocol.WIREGUARD, nodes.get(5).getProtocol());
+        assertEquals(Arrays.asList(1, 2, 3), nodes.get(5).getReserved());
+    }
+
+    @Test
+    public void parse_mixedSubscriptionLinesAndBase64WithComments() {
+        String mixed = ""
+                + "#profile-title: base64:TXlQcm9maWxl\n"
+                + "#subscription-userinfo: upload=0; download=0; total=100\n"
+                + "<div>vless://550e8400-e29b-41d4-a716-446655440000@198.51.100.10:443?security=tls&sni=a.example.com#NodeA</div>\n"
+                + "random informational line without proxy\n"
+                + "trojan://pw123@198.51.100.11:443?sni=b.example.com#NodeB\n";
+        List<OutboundNode> directMixed = SubscriptionParser.parse(mixed.getBytes(StandardCharsets.UTF_8));
+        assertEquals(2, directMixed.size());
+        assertEquals("NodeA", directMixed.get(0).getDisplayName());
+        assertEquals("NodeB", directMixed.get(1).getDisplayName());
+
+        String b64Mixed = Base64Compat.encode(mixed.getBytes(StandardCharsets.UTF_8));
+        List<OutboundNode> decodedMixed = SubscriptionParser.parse(b64Mixed.getBytes(StandardCharsets.UTF_8));
+        assertEquals(2, decodedMixed.size());
     }
 }

@@ -79,12 +79,18 @@ public class XrayConfigSynthesizerTest {
 
         JsonObject routing = root.getAsJsonObject("routing");
         assertEquals("IPIfNonMatch", routing.get("domainStrategy").getAsString());
-        JsonObject rule1 = routing.getAsJsonArray("rules").get(0).getAsJsonObject();
-        assertEquals("block-private", rule1.get("outboundTag").getAsString());
-        assertTrue(rule1.getAsJsonArray("ip").toString().contains("127.0.0.0/8"));
-        assertTrue(rule1.getAsJsonArray("ip").toString().contains("fc00::/7"));
-        assertTrue(rule1.getAsJsonArray("domain").toString().contains("localhost"));
-        assertTrue(rule1.getAsJsonArray("domain").toString().contains("domain:local"));
+        JsonArray rules = routing.getAsJsonArray("rules");
+        assertEquals(2, rules.size());
+        JsonObject ipRule = rules.get(0).getAsJsonObject();
+        assertEquals("block-private", ipRule.get("outboundTag").getAsString());
+        assertTrue(ipRule.getAsJsonArray("ip").toString().contains("127.0.0.0/8"));
+        assertTrue(ipRule.getAsJsonArray("ip").toString().contains("fc00::/7"));
+        assertFalse(ipRule.has("domain"));
+        JsonObject domRule = rules.get(1).getAsJsonObject();
+        assertEquals("block-private", domRule.get("outboundTag").getAsString());
+        assertTrue(domRule.getAsJsonArray("domain").toString().contains("localhost"));
+        assertTrue(domRule.getAsJsonArray("domain").toString().contains("domain:local"));
+        assertFalse(domRule.has("ip"));
 
         String jsonNoHttp = XrayConfigSynthesizer.synthesizeOperationalConfig(node, creds, false);
         JsonObject rootNoHttp = JsonParser.parseString(jsonNoHttp).getAsJsonObject();
@@ -127,19 +133,31 @@ public class XrayConfigSynthesizerTest {
 
         JsonObject finalmask = hyStream.getAsJsonObject("finalmask");
         JsonArray udpMasks = finalmask.getAsJsonArray("udp");
-        assertEquals(2, udpMasks.size());
+        assertEquals(1, udpMasks.size());
         assertEquals("salamander", udpMasks.get(0).getAsJsonObject().get("type").getAsString());
         assertEquals("salPw", udpMasks.get(0).getAsJsonObject().getAsJsonObject("settings").get("password").getAsString());
-        assertEquals("udphop", udpMasks.get(1).getAsJsonObject().get("type").getAsString());
-        JsonObject hopSet = udpMasks.get(1).getAsJsonObject().getAsJsonObject("settings");
-        assertEquals("intervallocal,intervalremote", hopSet.get("mode").getAsString());
-        assertEquals(30, hopSet.get("interval").getAsInt());
-        assertEquals("20000-25000", hopSet.get("remotePorts").getAsString());
 
         JsonObject quicParams = finalmask.getAsJsonObject("quicParams");
         assertEquals("brutal", quicParams.get("congestion").getAsString());
         assertEquals("50 mbps", quicParams.get("brutalUp").getAsString());
         assertEquals("100 mbps", quicParams.get("brutalDown").getAsString());
+        JsonObject udpHop = quicParams.getAsJsonObject("udpHop");
+        assertEquals("20000-25000", udpHop.get("ports").getAsString());
+        assertEquals(30, udpHop.get("interval").getAsInt());
+
+        // Hysteria2 with udpHop only (no brutal) & allowInsecure=true
+        String hyHopOnlyUri = "hy2://authPw@198.51.100.21:8443?sni=hy2.example.com&mport=30000-31000&insecure=1#HY2-Hop";
+        OutboundNode hyHopOnly = SubscriptionParser.parse(hyHopOnlyUri.getBytes(StandardCharsets.UTF_8)).get(0);
+        JsonObject hyHopRoot = JsonParser.parseString(
+                XrayConfigSynthesizer.synthesizeOperationalConfig(hyHopOnly, creds, false)).getAsJsonObject();
+        JsonObject hyHopStream = hyHopRoot.getAsJsonArray("outbounds").get(0).getAsJsonObject().getAsJsonObject("streamSettings");
+        assertTrue(hyHopStream.getAsJsonObject("tlsSettings").get("allowInsecure").getAsBoolean());
+        JsonObject hyHopFinalmask = hyHopStream.getAsJsonObject("finalmask");
+        assertFalse(hyHopFinalmask.has("udp"));
+        JsonObject hyHopQuic = hyHopFinalmask.getAsJsonObject("quicParams");
+        assertFalse(hyHopQuic.has("congestion"));
+        assertEquals("30000-31000", hyHopQuic.getAsJsonObject("udpHop").get("ports").getAsString());
+        assertEquals(30, hyHopQuic.getAsJsonObject("udpHop").get("interval").getAsInt());
 
         // WireGuard
         JsonObject wgRoot = JsonParser.parseString(
@@ -194,12 +212,34 @@ public class XrayConfigSynthesizerTest {
         assertEquals("block-private", outbounds.get(2).getAsJsonObject().get("tag").getAsString());
 
         JsonArray rules = root.getAsJsonObject("routing").getAsJsonArray("rules");
-        assertEquals(3, rules.size());
+        assertEquals(4, rules.size());
         assertEquals("block-private", rules.get(0).getAsJsonObject().get("outboundTag").getAsString());
-        assertEquals(inTag0, rules.get(1).getAsJsonObject().getAsJsonArray("inboundTag").get(0).getAsString());
-        assertEquals("candidate-out-0", rules.get(1).getAsJsonObject().get("outboundTag").getAsString());
-        assertEquals(inTag1, rules.get(2).getAsJsonObject().getAsJsonArray("inboundTag").get(0).getAsString());
-        assertEquals("candidate-out-1", rules.get(2).getAsJsonObject().get("outboundTag").getAsString());
+        assertTrue(rules.get(0).getAsJsonObject().has("ip"));
+        assertEquals("block-private", rules.get(1).getAsJsonObject().get("outboundTag").getAsString());
+        assertTrue(rules.get(1).getAsJsonObject().has("domain"));
+        assertEquals(inTag0, rules.get(2).getAsJsonObject().getAsJsonArray("inboundTag").get(0).getAsString());
+        assertEquals("candidate-out-0", rules.get(2).getAsJsonObject().get("outboundTag").getAsString());
+        assertEquals(inTag1, rules.get(3).getAsJsonObject().getAsJsonArray("inboundTag").get(0).getAsString());
+        assertEquals("candidate-out-1", rules.get(3).getAsJsonObject().get("outboundTag").getAsString());
+    }
+
+    @Test
+    public void synthesize_normalizesOddShortIdAndStandardBase64RealityPublicKey() {
+        String stdPbk = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYitkZWY=";
+        String uri = "vless://550e8400-e29b-41d4-a716-446655440000@198.51.100.10:443"
+                + "?type=tcp&security=reality&sni=cdn.example.com&fp=chrome&pbk=" + stdPbk
+                + "&sid=abc&allowInsecure=1#OddSid";
+        OutboundNode node = SubscriptionParser.parse(uri.getBytes(StandardCharsets.UTF_8)).get(0);
+        SessionCredentials creds = SessionCredentials.generate(10808, 0);
+
+        JsonObject root = JsonParser.parseString(
+                XrayConfigSynthesizer.synthesizeOperationalConfig(node, creds, false)).getAsJsonObject();
+        JsonObject stream = root.getAsJsonArray("outbounds").get(0).getAsJsonObject().getAsJsonObject("streamSettings");
+        assertEquals("reality", stream.get("security").getAsString());
+        assertFalse(stream.has("tlsSettings"));
+        JsonObject reality = stream.getAsJsonObject("realitySettings");
+        assertEquals("0abc", reality.get("shortId").getAsString());
+        assertEquals("MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYitkZWY", reality.get("publicKey").getAsString());
     }
 
     @Test

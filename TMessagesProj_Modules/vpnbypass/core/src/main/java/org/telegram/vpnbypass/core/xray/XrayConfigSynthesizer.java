@@ -84,7 +84,8 @@ public final class XrayConfigSynthesizer {
         JsonObject routing = new JsonObject();
         routing.addProperty("domainStrategy", "IPIfNonMatch");
         JsonArray rules = new JsonArray();
-        rules.add(buildBlockPrivateRule());
+        rules.add(buildBlockPrivateIpRule());
+        rules.add(buildBlockPrivateDomainRule());
         routing.add("rules", rules);
         root.add("routing", routing);
 
@@ -122,7 +123,8 @@ public final class XrayConfigSynthesizer {
         JsonArray inbounds = new JsonArray();
         JsonArray outbounds = new JsonArray();
         JsonArray rules = new JsonArray();
-        rules.add(buildBlockPrivateRule());
+        rules.add(buildBlockPrivateIpRule());
+        rules.add(buildBlockPrivateDomainRule());
 
         for (int i = 0; i < candidates.size(); i++) {
             String inTag = "probe-in-" + i;
@@ -207,7 +209,7 @@ public final class XrayConfigSynthesizer {
         return blackhole;
     }
 
-    private static JsonObject buildBlockPrivateRule() {
+    private static JsonObject buildBlockPrivateIpRule() {
         JsonObject rule = new JsonObject();
         rule.addProperty("type", "field");
         JsonArray ipArr = new JsonArray();
@@ -215,7 +217,13 @@ public final class XrayConfigSynthesizer {
             ipArr.add(cidr);
         }
         rule.add("ip", ipArr);
+        rule.addProperty("outboundTag", "block-private");
+        return rule;
+    }
 
+    private static JsonObject buildBlockPrivateDomainRule() {
+        JsonObject rule = new JsonObject();
+        rule.addProperty("type", "field");
         JsonArray domArr = new JsonArray();
         for (String dom : PRIVATE_DOMAINS) {
             domArr.add(dom);
@@ -371,7 +379,7 @@ public final class XrayConfigSynthesizer {
             }
         }
         tlsSettings.add("alpn", alpnArr);
-        tlsSettings.addProperty("allowInsecure", false);
+        tlsSettings.addProperty("allowInsecure", node.isAllowInsecure());
         if (!node.getFingerprint().isEmpty()) {
             tlsSettings.addProperty("fingerprint", node.getFingerprint());
         }
@@ -391,36 +399,33 @@ public final class XrayConfigSynthesizer {
         boolean hasBrutal = node.getUpMbps() > 0 || node.getDownMbps() > 0;
         if (hasSalamander || hasHop || hasBrutal) {
             JsonObject finalmask = new JsonObject();
-            if (hasSalamander || hasHop) {
+            if (hasSalamander) {
                 JsonArray udpMasks = new JsonArray();
-                if (hasSalamander) {
-                    JsonObject salSettings = new JsonObject();
-                    salSettings.addProperty("password", node.getObfsPassword());
-                    JsonObject salMask = new JsonObject();
-                    salMask.addProperty("type", "salamander");
-                    salMask.add("settings", salSettings);
-                    udpMasks.add(salMask);
-                }
-                if (hasHop) {
-                    JsonObject hopSettings = new JsonObject();
-                    hopSettings.addProperty("mode", "intervallocal,intervalremote");
-                    hopSettings.addProperty("interval", node.getHopInterval() > 0 ? node.getHopInterval() : 30);
-                    hopSettings.addProperty("remotePorts", node.getHopPorts());
-                    JsonObject hopMask = new JsonObject();
-                    hopMask.addProperty("type", "udphop");
-                    hopMask.add("settings", hopSettings);
-                    udpMasks.add(hopMask);
-                }
+                JsonObject salSettings = new JsonObject();
+                salSettings.addProperty("password", node.getObfsPassword());
+                JsonObject salMask = new JsonObject();
+                salMask.addProperty("type", "salamander");
+                salMask.add("settings", salSettings);
+                udpMasks.add(salMask);
                 finalmask.add("udp", udpMasks);
             }
-            if (hasBrutal) {
+            if (hasBrutal || hasHop) {
                 JsonObject quicParams = new JsonObject();
-                quicParams.addProperty("congestion", "brutal");
-                if (node.getUpMbps() > 0) {
-                    quicParams.addProperty("brutalUp", node.getUpMbps() + " mbps");
+                if (hasBrutal) {
+                    quicParams.addProperty("congestion", "brutal");
+                    if (node.getUpMbps() > 0) {
+                        quicParams.addProperty("brutalUp", node.getUpMbps() + " mbps");
+                    }
+                    if (node.getDownMbps() > 0) {
+                        quicParams.addProperty("brutalDown", node.getDownMbps() + " mbps");
+                    }
                 }
-                if (node.getDownMbps() > 0) {
-                    quicParams.addProperty("brutalDown", node.getDownMbps() + " mbps");
+                if (hasHop) {
+                    JsonObject udpHop = new JsonObject();
+                    udpHop.addProperty("ports", node.getHopPorts());
+                    int interval = node.getHopInterval() > 0 ? Math.max(5, node.getHopInterval()) : 30;
+                    udpHop.addProperty("interval", interval);
+                    quicParams.add("udpHop", udpHop);
                 }
                 finalmask.add("quicParams", quicParams);
             }
@@ -517,7 +522,7 @@ public final class XrayConfigSynthesizer {
             JsonObject tls = new JsonObject();
             String sni = !node.getSni().isEmpty() ? node.getSni() : node.getHost();
             tls.addProperty("serverName", sni);
-            tls.addProperty("allowInsecure", false);
+            tls.addProperty("allowInsecure", node.isAllowInsecure());
             if (!node.getAlpn().isEmpty()) {
                 JsonArray alpnArr = new JsonArray();
                 for (String a : node.getAlpn()) {
@@ -535,8 +540,8 @@ public final class XrayConfigSynthesizer {
             String sni = !node.getSni().isEmpty() ? node.getSni() : node.getHost();
             reality.addProperty("serverName", sni);
             reality.addProperty("fingerprint", node.getFingerprint().isEmpty() ? "chrome" : node.getFingerprint());
-            reality.addProperty("publicKey", node.getRealityPublicKey());
-            reality.addProperty("shortId", node.getRealityShortId());
+            reality.addProperty("publicKey", normalizeRealityPublicKey(node.getRealityPublicKey()));
+            reality.addProperty("shortId", normalizeRealityShortId(node.getRealityShortId()));
             reality.addProperty("spiderX", node.getRealitySpiderX().isEmpty() ? "/" : node.getRealitySpiderX());
             stream.add("realitySettings", reality);
         } else {
@@ -579,6 +584,29 @@ public final class XrayConfigSynthesizer {
             default:
                 return "tcp";
         }
+    }
+
+    private static String normalizeRealityPublicKey(String rawKey) {
+        if (rawKey == null || rawKey.isEmpty()) {
+            return "";
+        }
+        String urlSafe = rawKey.trim().replace('+', '-').replace('/', '_');
+        int end = urlSafe.length();
+        while (end > 0 && urlSafe.charAt(end - 1) == '=') {
+            end--;
+        }
+        return urlSafe.substring(0, end);
+    }
+
+    private static String normalizeRealityShortId(String rawSid) {
+        if (rawSid == null || rawSid.isEmpty()) {
+            return "";
+        }
+        String trimmed = rawSid.trim();
+        if ((trimmed.length() % 2) != 0 && trimmed.length() < 16) {
+            return "0" + trimmed;
+        }
+        return trimmed;
     }
 
     private static String formatHostPort(String host, int port) {

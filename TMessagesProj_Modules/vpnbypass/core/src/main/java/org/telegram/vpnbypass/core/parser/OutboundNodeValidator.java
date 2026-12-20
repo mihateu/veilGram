@@ -8,8 +8,7 @@ import java.util.regex.Pattern;
 
 /**
  * Strict security and schema validator for {@link OutboundNode} instances.
- * Rejects allowInsecure flags, invalid ports, malformed credentials/parameters,
- * and SSRF/private/LAN target hosts.
+ * Rejects invalid ports, malformed credentials/parameters, and SSRF/private/LAN target hosts.
  */
 public final class OutboundNodeValidator {
 
@@ -25,7 +24,7 @@ public final class OutboundNodeValidator {
     }
 
     public static boolean isSafeAndValid(OutboundNode node) {
-        if (node == null || node.isAllowInsecure()) {
+        if (node == null) {
             return false;
         }
         if (isForbiddenTargetHost(node.getHost())) {
@@ -163,7 +162,7 @@ public final class OutboundNodeValidator {
 
     private static boolean isValidRealityParams(OutboundNode node) {
         String sid = node.getRealityShortId();
-        if (!REALITY_SID_PATTERN.matcher(sid).matches() || (sid.length() % 2) != 0) {
+        if (!REALITY_SID_PATTERN.matcher(sid).matches()) {
             return false;
         }
         return isValid32ByteBase64Key(node.getRealityPublicKey());

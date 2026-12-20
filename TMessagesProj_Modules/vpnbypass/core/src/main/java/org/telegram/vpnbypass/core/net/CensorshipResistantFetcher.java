@@ -1,6 +1,7 @@
 package org.telegram.vpnbypass.core.net;
 
 import org.bouncycastle.util.IPAddress;
+import org.telegram.vpnbypass.core.parser.OutboundNodeValidator;
 import org.telegram.vpnbypass.core.security.SessionCredentials;
 import org.telegram.vpnbypass.core.util.SafeLogger;
 
@@ -10,6 +11,7 @@ import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 import java.io.BufferedInputStream;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
@@ -23,10 +25,16 @@ import java.net.Socket;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.InflaterInputStream;
 
 /**
  * Fetches manifest or subscription bytes with proxy-first routing through an authenticated
@@ -37,8 +45,11 @@ public final class CensorshipResistantFetcher {
 
     public static final int MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
     private static final String TAG = "CensorshipResistantFetcher";
-    private static final int MAX_REDIRECTS = 3;
+    private static final String DEFAULT_USER_AGENT = "v2rayNG/1.10.16";
+    private static final int MAX_REDIRECTS = 6;
     private static final int MAX_HEADER_BYTES = 32 * 1024;
+    private static final int CONNECT_TIMEOUT_CAP_MS = 5000;
+    private static final int DOH_FALLBACK_TIMEOUT_CAP_MS = 2500;
 
     private final DoHResolver doHResolver;
     private final SSLSocketFactory sslSocketFactory;
@@ -78,13 +89,35 @@ public final class CensorshipResistantFetcher {
     /**
      * Fetches bytes from the first succeeding URL in {@code candidateUrls}.
      * When {@code activeLocalProxy} is non-null, attempts authenticated SOCKS5 proxy routing first,
-     * then falls back to direct DoH-backed fetches across all candidate URLs.
+     * then falls back to direct fetches (system DNS first, then DoH fallback) across all candidate URLs.
      */
     public byte[] fetchBytes(
             List<String> candidateUrls,
             SessionCredentials activeLocalProxy,
             int timeoutMs,
             int maxBytes
+    ) throws IOException {
+        return fetchBytes(
+                candidateUrls,
+                activeLocalProxy,
+                timeoutMs,
+                maxBytes,
+                DEFAULT_USER_AGENT,
+                Collections.<String, String>emptyMap()
+        );
+    }
+
+    /**
+     * Fetches bytes from the first succeeding URL in {@code candidateUrls} using the supplied
+     * {@code userAgent} and sanitized {@code extraHeaders}.
+     */
+    public byte[] fetchBytes(
+            List<String> candidateUrls,
+            SessionCredentials activeLocalProxy,
+            int timeoutMs,
+            int maxBytes,
+            String userAgent,
+            Map<String, String> extraHeaders
     ) throws IOException {
         if (candidateUrls == null || candidateUrls.isEmpty()) {
             throw new IllegalArgumentException("candidateUrls must not be empty");
@@ -93,6 +126,12 @@ public final class CensorshipResistantFetcher {
             throw new IllegalArgumentException("maxBytes must be positive");
         }
 
+        String effectiveUa = sanitizeHeaderValue(
+                (userAgent != null && !userAgent.trim().isEmpty()) ? userAgent.trim() : DEFAULT_USER_AGENT,
+                "User-Agent"
+        );
+        Map<String, String> sanitizedHeaders = sanitizeExtraHeaders(extraHeaders);
+
         int effectiveMaxBytes = Math.min(maxBytes, MAX_PAYLOAD_BYTES);
         int effectiveTimeoutMs = timeoutMs > 0 ? timeoutMs : 10_000;
         IOException lastFailure = null;
@@ -100,7 +139,14 @@ public final class CensorshipResistantFetcher {
         if (activeLocalProxy != null) {
             for (String url : candidateUrls) {
                 try {
-                    return fetchWithRedirects(url, activeLocalProxy, effectiveTimeoutMs, effectiveMaxBytes);
+                    return fetchWithRedirects(
+                            url,
+                            activeLocalProxy,
+                            effectiveTimeoutMs,
+                            effectiveMaxBytes,
+                            effectiveUa,
+                            sanitizedHeaders
+                    );
                 } catch (IOException e) {
                     lastFailure = e;
                     SafeLogger.warn(TAG, "Proxy fetch failed, trying next candidate: " + e.getMessage());
@@ -110,7 +156,14 @@ public final class CensorshipResistantFetcher {
 
         for (String url : candidateUrls) {
             try {
-                return fetchWithRedirects(url, null, effectiveTimeoutMs, effectiveMaxBytes);
+                return fetchWithRedirects(
+                        url,
+                        null,
+                        effectiveTimeoutMs,
+                        effectiveMaxBytes,
+                        effectiveUa,
+                        sanitizedHeaders
+                );
             } catch (IOException e) {
                 lastFailure = e;
                 SafeLogger.warn(TAG, "Direct fetch failed, trying next candidate: " + e.getMessage());
@@ -124,11 +177,20 @@ public final class CensorshipResistantFetcher {
             String rawUrl,
             SessionCredentials proxy,
             int timeoutMs,
-            int maxBytes
+            int maxBytes,
+            String userAgent,
+            Map<String, String> extraHeaders
     ) throws IOException {
         URI current = parseHttpUri(rawUrl);
         for (int redirectCount = 0; redirectCount <= MAX_REDIRECTS; redirectCount++) {
-            HttpResponse response = executeSingleHttpGet(current, proxy, timeoutMs, maxBytes);
+            HttpResponse response = executeSingleHttpGet(
+                    current,
+                    proxy,
+                    timeoutMs,
+                    maxBytes,
+                    userAgent,
+                    extraHeaders
+            );
             int status = response.statusCode;
             if (status >= 200 && status < 300) {
                 return response.body;
@@ -158,7 +220,9 @@ public final class CensorshipResistantFetcher {
             URI uri,
             SessionCredentials proxy,
             int timeoutMs,
-            int maxBytes
+            int maxBytes,
+            String userAgent,
+            Map<String, String> extraHeaders
     ) throws IOException {
         String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
         boolean isHttps = "https".equals(scheme);
@@ -167,26 +231,75 @@ public final class CensorshipResistantFetcher {
 
         if (proxy != null) {
             try (Socket socket = connectViaSocks5(proxy, host, port, timeoutMs)) {
-                return performHttpOverSocket(socket, uri, host, port, isHttps, timeoutMs, maxBytes);
+                return performHttpOverSocket(
+                        socket, uri, host, port, isHttps, timeoutMs, maxBytes, userAgent, extraHeaders);
             }
         }
 
-        List<InetAddress> addresses = doHResolver.resolve(host, timeoutMs);
-        if (addresses.isEmpty()) {
-            addresses = Arrays.asList(InetAddress.getAllByName(host));
-        }
-
+        int connectTimeoutMs = Math.min(timeoutMs, CONNECT_TIMEOUT_CAP_MS);
+        List<InetAddress> systemAddresses = resolveSystemAddresses(host);
+        Set<String> triedIps = new HashSet<>();
         IOException lastError = null;
-        for (InetAddress address : addresses) {
+
+        for (InetAddress address : systemAddresses) {
+            triedIps.add(address.getHostAddress());
             try (Socket rawSocket = new Socket()) {
-                rawSocket.connect(new InetSocketAddress(address, port), timeoutMs);
+                rawSocket.connect(new InetSocketAddress(address, port), connectTimeoutMs);
                 rawSocket.setSoTimeout(timeoutMs);
-                return performHttpOverSocket(rawSocket, uri, host, port, isHttps, timeoutMs, maxBytes);
+                return performHttpOverSocket(
+                        rawSocket, uri, host, port, isHttps, timeoutMs, maxBytes, userAgent, extraHeaders);
             } catch (IOException e) {
                 lastError = e;
             }
         }
+
+        List<InetAddress> dohAddresses = doHResolver.resolve(host, Math.min(timeoutMs, DOH_FALLBACK_TIMEOUT_CAP_MS));
+        for (InetAddress address : dohAddresses) {
+            if (!triedIps.add(address.getHostAddress())) {
+                continue;
+            }
+            try (Socket rawSocket = new Socket()) {
+                rawSocket.connect(new InetSocketAddress(address, port), connectTimeoutMs);
+                rawSocket.setSoTimeout(timeoutMs);
+                return performHttpOverSocket(
+                        rawSocket, uri, host, port, isHttps, timeoutMs, maxBytes, userAgent, extraHeaders);
+            } catch (IOException e) {
+                lastError = e;
+            }
+        }
+
         throw lastError != null ? lastError : new IOException("No resolved addresses for host");
+    }
+
+    private static List<InetAddress> resolveSystemAddresses(String host) {
+        boolean allowLoopback = isLocalhostOrLoopbackLiteral(host);
+        try {
+            InetAddress[] resolved = InetAddress.getAllByName(host);
+            List<InetAddress> filtered = new ArrayList<>(resolved.length);
+            for (InetAddress addr : resolved) {
+                if ((allowLoopback && addr.isLoopbackAddress())
+                        || !OutboundNodeValidator.isForbiddenTargetHost(addr.getHostAddress())) {
+                    filtered.add(addr);
+                }
+            }
+            return filtered;
+        } catch (IOException ignored) {
+            return Collections.emptyList();
+        }
+    }
+
+    private static boolean isLocalhostOrLoopbackLiteral(String host) {
+        if ("localhost".equalsIgnoreCase(host)) {
+            return true;
+        }
+        if (!IPAddress.isValid(host)) {
+            return false;
+        }
+        try {
+            return InetAddress.getByName(host).isLoopbackAddress();
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     private HttpResponse performHttpOverSocket(
@@ -196,7 +309,9 @@ public final class CensorshipResistantFetcher {
             int port,
             boolean isHttps,
             int timeoutMs,
-            int maxBytes
+            int maxBytes,
+            String userAgent,
+            Map<String, String> extraHeaders
     ) throws IOException {
         Socket transportSocket = rawSocket;
         boolean wrappedTls = false;
@@ -215,15 +330,19 @@ public final class CensorshipResistantFetcher {
             }
             String hostHeader = formatHostHeader(host, port, isHttps);
 
-            String request = "GET " + path + " HTTP/1.1\r\n"
-                    + "Host: " + hostHeader + "\r\n"
-                    + "User-Agent: Telegram-VPNBypass/1.0\r\n"
-                    + "Accept: */*\r\n"
-                    + "Accept-Encoding: identity\r\n"
-                    + "Connection: close\r\n\r\n";
+            StringBuilder reqBuilder = new StringBuilder(256);
+            reqBuilder.append("GET ").append(path).append(" HTTP/1.1\r\n")
+                    .append("Host: ").append(hostHeader).append("\r\n")
+                    .append("User-Agent: ").append(userAgent).append("\r\n")
+                    .append("Accept: */*\r\n")
+                    .append("Accept-Encoding: gzip, deflate, identity\r\n");
+            for (Map.Entry<String, String> entry : extraHeaders.entrySet()) {
+                reqBuilder.append(entry.getKey()).append(": ").append(entry.getValue()).append("\r\n");
+            }
+            reqBuilder.append("Connection: close\r\n\r\n");
 
             OutputStream out = transportSocket.getOutputStream();
-            out.write(request.getBytes(StandardCharsets.US_ASCII));
+            out.write(reqBuilder.toString().getBytes(StandardCharsets.UTF_8));
             out.flush();
 
             BufferedInputStream in = new BufferedInputStream(transportSocket.getInputStream());
@@ -404,6 +523,7 @@ public final class CensorshipResistantFetcher {
         long contentLength = -1;
         boolean chunked = false;
         String location = null;
+        String contentEncoding = "";
         int totalHeaderBytes = statusLine.length();
 
         while (true) {
@@ -432,6 +552,8 @@ public final class CensorshipResistantFetcher {
                 }
             } else if ("location".equals(name)) {
                 location = value;
+            } else if ("content-encoding".equals(name)) {
+                contentEncoding = value.toLowerCase(Locale.ROOT);
             }
         }
 
@@ -448,7 +570,66 @@ public final class CensorshipResistantFetcher {
             body = readUntilEof(in, maxBytes);
         }
 
+        if ("gzip".equals(contentEncoding) || "x-gzip".equals(contentEncoding)) {
+            try (InputStream gz = new GZIPInputStream(new ByteArrayInputStream(body))) {
+                body = readUntilEof(gz, maxBytes);
+            }
+        } else if ("deflate".equals(contentEncoding)) {
+            try (InputStream inf = new InflaterInputStream(new ByteArrayInputStream(body))) {
+                body = readUntilEof(inf, maxBytes);
+            }
+        }
+
         return new HttpResponse(statusCode, location, body);
+    }
+
+    private static Map<String, String> sanitizeExtraHeaders(Map<String, String> extraHeaders) {
+        if (extraHeaders == null || extraHeaders.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<String, String> sanitized = new LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : extraHeaders.entrySet()) {
+            String rawName = entry.getKey();
+            String rawValue = entry.getValue();
+            if (rawName == null || rawValue == null) {
+                continue;
+            }
+            String name = sanitizeHeaderName(rawName);
+            String value = sanitizeHeaderValue(rawValue, name);
+            String lower = name.toLowerCase(Locale.ROOT);
+            if ("host".equals(lower)
+                    || "user-agent".equals(lower)
+                    || "connection".equals(lower)
+                    || "accept-encoding".equals(lower)) {
+                continue;
+            }
+            sanitized.put(name, value);
+        }
+        return sanitized;
+    }
+
+    private static String sanitizeHeaderName(String name) {
+        String trimmed = name.trim();
+        if (trimmed.isEmpty()) {
+            throw new IllegalArgumentException("Header name must not be empty");
+        }
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (c <= 0x20 || c >= 0x7F || c == ':') {
+                throw new IllegalArgumentException("Invalid character in HTTP header name");
+            }
+        }
+        return trimmed;
+    }
+
+    private static String sanitizeHeaderValue(String value, String headerName) {
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c == '\r' || c == '\n' || c == '\0') {
+                throw new IllegalArgumentException("Invalid control character in HTTP header " + headerName);
+            }
+        }
+        return value;
     }
 
     private static byte[] readChunkedBody(InputStream in, int maxBytes) throws IOException {

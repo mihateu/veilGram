@@ -91,6 +91,45 @@ public class BypassLifecycleStateMachineTest {
     }
 
     @Test
+    public void onRetryRequested_recoversFromErrorNoTelegramNodesAndSleepingToWarmingUp() {
+        BypassLifecycleStateMachine sm = new BypassLifecycleStateMachine();
+        // No-op while DISABLED
+        sm.onRetryRequested(1000L);
+        assertEquals(State.DISABLED, sm.getState());
+        assertFalse(sm.shouldRunXrayCore());
+
+        sm.onEnableChanged(true, 1000L);
+        sm.onAllNodesFailedTelegramCheck();
+        assertEquals(State.ERROR_NO_TELEGRAM_NODES, sm.getState());
+        assertFalse(sm.shouldRunXrayCore());
+
+        sm.onRetryRequested(2000L);
+        assertEquals(State.WARMING_UP, sm.getState());
+        assertTrue(sm.shouldRunXrayCore());
+        assertEquals(RoutingMode.FAIL_CLOSED_DISCARD, sm.getRoutingDirective().mode);
+
+        // Also recovers from SLEEPING_CLOUD_PUSH
+        sm.onPushStatusUpdated(true, "FCM_OK", 2000L);
+        sm.onTunnelReady(SessionCredentials.generate(10808, 0), makeNode(), 30L);
+        sm.onAppVisibilityChanged(false, false, 3000L);
+        sm.onCheckIdleSleep(3000L + BypassLifecycleStateMachine.IDLE_SLEEP_DELAY_MS);
+        assertEquals(State.SLEEPING_CLOUD_PUSH, sm.getState());
+        assertFalse(sm.shouldRunXrayCore());
+
+        sm.onRetryRequested(100_000L);
+        assertEquals(State.WARMING_UP, sm.getState());
+        assertTrue(sm.shouldRunXrayCore());
+        sm.onTunnelReady(SessionCredentials.generate(10809, 0), makeNode(), 25L);
+        assertEquals(100_000L + BypassLifecycleStateMachine.IDLE_SLEEP_DELAY_MS, sm.getSleepDeadlineMs());
+
+        // No-op when REVOKED
+        sm.onSubscriptionRevoked();
+        sm.onRetryRequested(110_000L);
+        assertEquals(State.REVOKED, sm.getState());
+        assertFalse(sm.shouldRunXrayCore());
+    }
+
+    @Test
     public void healthyCloudPush_sleepsAfter60sIdle_andWakesOnPushOrVisibilityOrCallOrTransfer() {
         BypassLifecycleStateMachine sm = new BypassLifecycleStateMachine();
         sm.onEnableChanged(true, 1000L);

@@ -53,6 +53,10 @@ public final class SubscriptionParser {
             "freedom", "direct", "blackhole", "dns", "loopback"
     )));
 
+    private static final Set<String> SINGBOX_UTILITY_TYPES = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "direct", "block", "dns", "selector", "urltest", "fallback", "loadbalance"
+    )));
+
     private SubscriptionParser() {
     }
 
@@ -116,6 +120,20 @@ public final class SubscriptionParser {
                 continue;
             }
             OutboundNode node = parseSingleUri(line);
+            if (node == null && !line.toLowerCase(Locale.ROOT).startsWith("http")) {
+                Matcher m = PROXY_SCHEME_PATTERN.matcher(line);
+                if (m.find() && m.start() > 0) {
+                    int end = m.start();
+                    while (end < line.length()) {
+                        char c = line.charAt(end);
+                        if (Character.isWhitespace(c) || c == '<' || c == '"' || c == '\'') {
+                            break;
+                        }
+                        end++;
+                    }
+                    node = parseSingleUri(line.substring(m.start(), end));
+                }
+            }
             if (node != null && OutboundNodeValidator.isSafeAndValid(node)) {
                 nodes.add(node);
             }
@@ -175,10 +193,12 @@ public final class SubscriptionParser {
             return null;
         }
 
-        boolean allowInsecure = isTruthy(firstNonEmpty(q.get("allowInsecure"), q.get("insecure"), ""));
+        boolean allowInsecure = security != OutboundNode.Security.REALITY
+                && isTruthy(firstNonEmpty(q.get("allowInsecure"), q.get("insecure"), ""));
         String xhttpExtraJson = null;
-        if (transport == OutboundNode.Transport.XHTTP && q.containsKey("extra")) {
-            xhttpExtraJson = sanitizeXhttpExtra(q.get("extra"));
+        String rawExtra = q.get("extra");
+        if (transport == OutboundNode.Transport.XHTTP && rawExtra != null && !rawExtra.trim().isEmpty()) {
+            xhttpExtraJson = sanitizeXhttpExtra(rawExtra);
             if (xhttpExtraJson == null) {
                 return null;
             }
@@ -440,7 +460,10 @@ public final class SubscriptionParser {
             JsonArray outbounds = obj.getAsJsonArray("outbounds");
             for (JsonElement el : outbounds) {
                 if (el != null && el.isJsonObject()) {
-                    OutboundNode node = parseXrayOutbound(el.getAsJsonObject(), remarks);
+                    JsonObject item = el.getAsJsonObject();
+                    OutboundNode node = item.has("protocol")
+                            ? parseXrayOutbound(item, remarks)
+                            : (item.has("type") ? parseSingboxOutbound(item, remarks) : null);
                     if (node != null && OutboundNodeValidator.isSafeAndValid(node)) {
                         outNodes.add(node);
                     }
@@ -451,7 +474,263 @@ public final class SubscriptionParser {
             if (node != null && OutboundNodeValidator.isSafeAndValid(node)) {
                 outNodes.add(node);
             }
+        } else if (obj.has("type")) {
+            OutboundNode node = parseSingboxOutbound(obj, jsonString(obj, "remarks"));
+            if (node != null && OutboundNodeValidator.isSafeAndValid(node)) {
+                outNodes.add(node);
+            }
         }
+    }
+
+    private static OutboundNode parseSingboxOutbound(JsonObject outbound, String configRemarks) {
+        String type = jsonString(outbound, "type").toLowerCase(Locale.ROOT);
+        if (type.isEmpty() || SINGBOX_UTILITY_TYPES.contains(type)) {
+            return null;
+        }
+        String displayName = firstNonEmpty(jsonString(outbound, "tag"), configRemarks, "");
+        String host = jsonString(outbound, "server");
+        int port = jsonInt(outbound, "server_port", -1);
+
+        try {
+            switch (type) {
+                case "vless":
+                case "vmess":
+                case "trojan": {
+                    OutboundNode.Protocol proto = "vless".equals(type)
+                            ? OutboundNode.Protocol.VLESS
+                            : ("vmess".equals(type) ? OutboundNode.Protocol.VMESS : OutboundNode.Protocol.TROJAN);
+                    String credential = proto == OutboundNode.Protocol.TROJAN
+                            ? jsonString(outbound, "password")
+                            : jsonString(outbound, "uuid");
+                    StreamInfo sInfo = parseSingboxStreamInfo(
+                            outbound,
+                            proto == OutboundNode.Protocol.TROJAN
+                    );
+                    if (sInfo == null) {
+                        return null;
+                    }
+                    OutboundNode.Builder b = OutboundNode.builder()
+                            .protocol(proto)
+                            .transport(sInfo.transport)
+                            .security(sInfo.security)
+                            .host(host)
+                            .port(port)
+                            .credential(credential)
+                            .displayName(displayName)
+                            .allowInsecure(sInfo.security != OutboundNode.Security.REALITY && sInfo.allowInsecure)
+                            .sni(sInfo.sni)
+                            .alpn(sInfo.alpn)
+                            .fingerprint(sInfo.fingerprint)
+                            .realityPublicKey(sInfo.realityPublicKey)
+                            .realityShortId(sInfo.realityShortId)
+                            .realitySpiderX(sInfo.realitySpiderX)
+                            .path(sInfo.path)
+                            .hostHeader(sInfo.hostHeader)
+                            .serviceName(sInfo.serviceName)
+                            .grpcMultiMode(sInfo.grpcMultiMode)
+                            .xhttpMode(sInfo.xhttpMode)
+                            .xhttpExtraJson(sInfo.xhttpExtraJson);
+                    if (proto == OutboundNode.Protocol.VLESS) {
+                        b.flow(jsonString(outbound, "flow"));
+                    } else if (proto == OutboundNode.Protocol.VMESS) {
+                        b.alterId(jsonInt(outbound, "alter_id", 0));
+                        b.cipher(firstNonEmpty(jsonString(outbound, "security"), "auto"));
+                    }
+                    return b.build();
+                }
+
+                case "shadowsocks": {
+                    String plugin = jsonString(outbound, "plugin");
+                    if (!plugin.isEmpty()) {
+                        return null;
+                    }
+                    return OutboundNode.builder()
+                            .protocol(OutboundNode.Protocol.SHADOWSOCKS)
+                            .transport(OutboundNode.Transport.TCP)
+                            .security(OutboundNode.Security.NONE)
+                            .host(host)
+                            .port(port)
+                            .credential(jsonString(outbound, "password"))
+                            .cipher(jsonString(outbound, "method"))
+                            .displayName(displayName)
+                            .build();
+                }
+
+                case "hysteria2": {
+                    StreamInfo sInfo = parseSingboxStreamInfo(outbound, true);
+                    if (sInfo == null) {
+                        return null;
+                    }
+                    JsonObject obfs = jsonObject(outbound, "obfs");
+                    String obfsType = obfs != null ? jsonString(obfs, "type") : "";
+                    String obfsPassword = obfs != null ? jsonString(obfs, "password") : "";
+                    String hopPorts = "";
+                    if (outbound.has("server_ports")) {
+                        JsonElement sp = outbound.get("server_ports");
+                        if (sp.isJsonArray()) {
+                            List<String> list = jsonStringArray(sp);
+                            StringBuilder sb = new StringBuilder();
+                            for (int i = 0; i < list.size(); i++) {
+                                if (i > 0) {
+                                    sb.append(',');
+                                }
+                                sb.append(list.get(i).replace(':', '-'));
+                            }
+                            hopPorts = sb.toString();
+                        } else if (sp.isJsonPrimitive()) {
+                            hopPorts = sp.getAsString().trim().replace(':', '-');
+                        }
+                    }
+                    List<String> alpn = sInfo.alpn.isEmpty() ? Collections.singletonList("h3") : sInfo.alpn;
+                    return OutboundNode.builder()
+                            .protocol(OutboundNode.Protocol.HYSTERIA2)
+                            .transport(OutboundNode.Transport.QUIC_HYSTERIA2)
+                            .security(OutboundNode.Security.TLS)
+                            .host(host)
+                            .port(port)
+                            .udpCapable(true)
+                            .credential(jsonString(outbound, "password"))
+                            .displayName(displayName)
+                            .allowInsecure(sInfo.allowInsecure)
+                            .sni(sInfo.sni)
+                            .alpn(alpn)
+                            .fingerprint(sInfo.fingerprint)
+                            .obfsType(obfsType)
+                            .obfsPassword(obfsPassword)
+                            .hopPorts(hopPorts)
+                            .hopInterval(parseDurationSeconds(jsonString(outbound, "hop_interval"), 0))
+                            .upMbps(jsonInt(outbound, "up_mbps", 0))
+                            .downMbps(jsonInt(outbound, "down_mbps", 0))
+                            .build();
+                }
+
+                case "wireguard": {
+                    JsonObject peer0 = firstArrayObject(outbound, "peers");
+                    String wgHost = !host.isEmpty() ? host : (peer0 != null ? jsonString(peer0, "server") : "");
+                    int wgPort = port > 0 ? port : (peer0 != null ? jsonInt(peer0, "server_port", -1) : -1);
+                    String peerPub = firstNonEmpty(
+                            jsonString(outbound, "peer_public_key"),
+                            peer0 != null ? jsonString(peer0, "public_key") : "",
+                            ""
+                    );
+                    String psk = firstNonEmpty(
+                            jsonString(outbound, "pre_shared_key"),
+                            peer0 != null ? jsonString(peer0, "pre_shared_key") : "",
+                            ""
+                    );
+                    List<String> addresses = jsonStringArray(outbound.get("local_address"));
+                    if (addresses.isEmpty()) {
+                        String singleAddr = jsonString(outbound, "local_address");
+                        if (!singleAddr.isEmpty()) {
+                            addresses = splitCsv(singleAddr);
+                        }
+                    }
+                    JsonElement resEl = outbound.has("reserved")
+                            ? outbound.get("reserved")
+                            : (peer0 != null ? peer0.get("reserved") : null);
+                    List<Integer> reserved = jsonIntArray(resEl);
+                    return OutboundNode.builder()
+                            .protocol(OutboundNode.Protocol.WIREGUARD)
+                            .transport(OutboundNode.Transport.WIREGUARD_UDP)
+                            .security(OutboundNode.Security.NONE)
+                            .host(wgHost)
+                            .port(wgPort)
+                            .udpCapable(true)
+                            .credential(jsonString(outbound, "private_key"))
+                            .peerPublicKey(peerPub)
+                            .preSharedKey(psk)
+                            .addresses(addresses)
+                            .mtu(jsonInt(outbound, "mtu", 1420))
+                            .reserved(reserved)
+                            .displayName(displayName)
+                            .build();
+                }
+
+                default:
+                    return null;
+            }
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static StreamInfo parseSingboxStreamInfo(JsonObject outbound, boolean defaultTls) {
+        StreamInfo info = new StreamInfo();
+        JsonObject transport = jsonObject(outbound, "transport");
+        if (transport == null) {
+            info.transport = OutboundNode.Transport.TCP;
+        } else {
+            String tType = firstNonEmpty(jsonString(transport, "type"), "tcp").toLowerCase(Locale.ROOT);
+            info.transport = parseTransport(tType);
+            if (info.transport == null) {
+                return null;
+            }
+            if (info.transport == OutboundNode.Transport.WS) {
+                info.path = jsonString(transport, "path");
+                JsonObject headers = jsonObject(transport, "headers");
+                if (headers != null) {
+                    info.hostHeader = firstNonEmpty(jsonString(headers, "Host"), jsonString(headers, "host"), "");
+                }
+            } else if (info.transport == OutboundNode.Transport.HTTPUPGRADE) {
+                info.path = jsonString(transport, "path");
+                info.hostHeader = jsonString(transport, "host");
+                if (info.hostHeader.isEmpty()) {
+                    JsonObject headers = jsonObject(transport, "headers");
+                    if (headers != null) {
+                        info.hostHeader = firstNonEmpty(jsonString(headers, "Host"), jsonString(headers, "host"), "");
+                    }
+                }
+            } else if (info.transport == OutboundNode.Transport.GRPC) {
+                info.serviceName = jsonString(transport, "service_name");
+            } else if (info.transport == OutboundNode.Transport.XHTTP) {
+                info.path = jsonString(transport, "path");
+                info.hostHeader = jsonString(transport, "host");
+                String mode = firstNonEmpty(jsonString(transport, "mode"), "auto").toLowerCase(Locale.ROOT);
+                if (!XHTTP_MODES.contains(mode)) {
+                    return null;
+                }
+                info.xhttpMode = mode;
+            }
+        }
+
+        JsonObject tls = jsonObject(outbound, "tls");
+        if (tls == null) {
+            info.security = defaultTls ? OutboundNode.Security.TLS : OutboundNode.Security.NONE;
+            return info;
+        }
+        boolean tlsEnabled = tls.has("enabled") ? jsonBoolean(tls, "enabled") : true;
+        if (!tlsEnabled && !defaultTls) {
+            info.security = OutboundNode.Security.NONE;
+            return info;
+        }
+
+        info.sni = jsonString(tls, "server_name");
+        info.alpn = jsonStringArray(tls.get("alpn"));
+        JsonObject utls = jsonObject(tls, "utls");
+        if (utls != null && (!utls.has("enabled") || jsonBoolean(utls, "enabled"))) {
+            info.fingerprint = jsonString(utls, "fingerprint");
+        }
+
+        JsonObject reality = jsonObject(tls, "reality");
+        if (reality != null && (!reality.has("enabled") || jsonBoolean(reality, "enabled"))
+                && !jsonString(reality, "public_key").isEmpty()) {
+            info.security = OutboundNode.Security.REALITY;
+            info.allowInsecure = false;
+            info.realityPublicKey = jsonString(reality, "public_key");
+            info.realityShortId = jsonString(reality, "short_id");
+        } else {
+            info.security = OutboundNode.Security.TLS;
+            info.allowInsecure = jsonBoolean(tls, "insecure");
+        }
+        return info;
+    }
+
+    private static int parseDurationSeconds(String raw, int fallback) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return fallback;
+        }
+        Matcher m = FIRST_INT_PATTERN.matcher(raw);
+        return m.find() ? parsePositiveInt(m.group(1), fallback) : fallback;
     }
 
     private static OutboundNode parseXrayOutbound(JsonObject outbound, String configRemarks) {
@@ -518,7 +797,7 @@ public final class SubscriptionParser {
                 .port(port)
                 .credential(id)
                 .displayName(displayName)
-                .allowInsecure(sInfo.allowInsecure)
+                .allowInsecure(sInfo.security != OutboundNode.Security.REALITY && sInfo.allowInsecure)
                 .sni(sInfo.sni)
                 .alpn(sInfo.alpn)
                 .fingerprint(sInfo.fingerprint)
@@ -559,7 +838,7 @@ public final class SubscriptionParser {
                 .port(jsonInt(server, "port", -1))
                 .credential(jsonString(server, "password"))
                 .displayName(displayName)
-                .allowInsecure(sInfo.allowInsecure)
+                .allowInsecure(sInfo.security != OutboundNode.Security.REALITY && sInfo.allowInsecure)
                 .sni(sInfo.sni)
                 .alpn(sInfo.alpn)
                 .fingerprint(sInfo.fingerprint)
@@ -787,6 +1066,24 @@ public final class SubscriptionParser {
             if (quicParams != null) {
                 info.upMbps = parseBandwidthMbps(jsonString(quicParams, "brutalUp"));
                 info.downMbps = parseBandwidthMbps(jsonString(quicParams, "brutalDown"));
+                JsonObject udpHop = jsonObject(quicParams, "udpHop");
+                if (udpHop == null) {
+                    udpHop = jsonObject(quicParams, "udphop");
+                }
+                if (udpHop != null) {
+                    String ports = firstNonEmpty(
+                            jsonString(udpHop, "ports"),
+                            jsonString(udpHop, "remotePorts"),
+                            ""
+                    );
+                    if (!ports.isEmpty()) {
+                        info.hopPorts = ports;
+                    }
+                    int interval = jsonInt(udpHop, "interval", 0);
+                    if (interval > 0) {
+                        info.hopInterval = interval;
+                    }
+                }
             }
         }
         return info;
@@ -873,7 +1170,7 @@ public final class SubscriptionParser {
                             .host(server)
                             .port(port)
                             .udpCapable(udp)
-                            .allowInsecure(allowInsecure)
+                            .allowInsecure(sec != OutboundNode.Security.REALITY && allowInsecure)
                             .credential(cred)
                             .displayName(name)
                             .flow(proto == OutboundNode.Protocol.VLESS ? mapString(entry, "flow") : "")

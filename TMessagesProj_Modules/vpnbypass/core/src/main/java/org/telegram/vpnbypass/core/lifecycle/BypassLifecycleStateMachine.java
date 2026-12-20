@@ -215,6 +215,18 @@ public final class BypassLifecycleStateMachine {
         state = State.ERROR_NO_TELEGRAM_NODES;
     }
 
+    public synchronized void onRetryRequested(long nowMs) {
+        if (!enabled || state == State.DISABLED || state == State.REVOKED) {
+            return;
+        }
+        if (state == State.ERROR_NO_TELEGRAM_NODES || state == State.SLEEPING_CLOUD_PUSH) {
+            clearSessionData();
+            state = State.WARMING_UP;
+            idleSinceMs = isIdle() ? nowMs : -1L;
+            sleepDeadlineMs = -1L;
+        }
+    }
+
     public synchronized void onSubscriptionRevoked() {
         enabled = false;
         state = State.REVOKED;

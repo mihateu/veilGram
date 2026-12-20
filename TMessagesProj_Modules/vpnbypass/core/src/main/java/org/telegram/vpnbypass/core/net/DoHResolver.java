@@ -31,10 +31,12 @@ public final class DoHResolver {
 
     private static final String TAG = "DoHResolver";
     private static final int MAX_DNS_JSON_BYTES = 64 * 1024;
+    private static final int PER_ENDPOINT_TIMEOUT_CAP_MS = 2500;
     private static final List<String> DEFAULT_ENDPOINTS = Collections.unmodifiableList(Arrays.asList(
             "https://1.1.1.1/dns-query",
             "https://8.8.8.8/resolve",
-            "https://9.9.9.9:5053/dns-query"
+            "https://9.9.9.9:5053/dns-query",
+            "https://dns.adguard-dns.com/resolve"
     ));
 
     private final List<String> endpoints;
@@ -74,13 +76,14 @@ public final class DoHResolver {
         }
 
         int effectiveTimeout = timeoutMs > 0 ? timeoutMs : 5000;
+        int perEndpointTimeout = Math.min(effectiveTimeout, PER_ENDPOINT_TIMEOUT_CAP_MS);
         Set<InetAddress> results = new LinkedHashSet<>();
 
         for (String endpoint : endpoints) {
             try {
-                results.addAll(queryEndpoint(endpoint, host, "A", effectiveTimeout));
+                results.addAll(queryEndpoint(endpoint, host, "A", perEndpointTimeout));
                 if (results.isEmpty()) {
-                    results.addAll(queryEndpoint(endpoint, host, "AAAA", effectiveTimeout));
+                    results.addAll(queryEndpoint(endpoint, host, "AAAA", perEndpointTimeout));
                 }
                 if (!results.isEmpty()) {
                     return new ArrayList<>(results);

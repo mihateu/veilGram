@@ -9,6 +9,7 @@ import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -18,13 +19,17 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.zip.GZIPOutputStream;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -345,6 +350,155 @@ public class CensorshipResistantFetcherTest {
             assertEquals(0, downgradedHits.get());
         } finally {
             server.stop(0);
+        }
+    }
+
+    @Test
+    public void fetchBytes_customUserAgentAndExtraHeaders_transmittedVerbatimAndRejectsCrlf() throws Exception {
+        AtomicReference<String> seenUa = new AtomicReference<>();
+        AtomicReference<String> seenHwid = new AtomicReference<>();
+        AtomicReference<String> seenOs = new AtomicReference<>();
+
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/sub", exchange -> {
+            seenUa.set(exchange.getRequestHeaders().getFirst("User-Agent"));
+            seenHwid.set(exchange.getRequestHeaders().getFirst("X-HWID"));
+            seenOs.set(exchange.getRequestHeaders().getFirst("X-Device-OS"));
+            byte[] body = "vless://ok".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+        server.start();
+
+        try {
+            String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/sub";
+            CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher();
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("X-HWID", "0123456789abcdef");
+            headers.put("X-Device-OS", "Android");
+
+            byte[] result = fetcher.fetchBytes(
+                    List.of(url),
+                    null,
+                    3000,
+                    1024 * 1024,
+                    "Happ/2.5.0/android",
+                    headers
+            );
+            assertEquals("vless://ok", new String(result, StandardCharsets.UTF_8));
+            assertEquals("Happ/2.5.0/android", seenUa.get());
+            assertEquals("0123456789abcdef", seenHwid.get());
+            assertEquals("Android", seenOs.get());
+
+            assertThrows(IllegalArgumentException.class, () ->
+                    fetcher.fetchBytes(
+                            List.of(url),
+                            null,
+                            3000,
+                            1024,
+                            "Bad\r\nUA",
+                            headers
+                    ));
+            assertThrows(IllegalArgumentException.class, () ->
+                    fetcher.fetchBytes(
+                            List.of(url),
+                            null,
+                            3000,
+                            1024,
+                            "Happ/2.5.0/android",
+                            Map.of("X-HWID", "abc\nEvil: 1")
+                    ));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    public void fetchBytes_gzipDecompressesAndRejectsGzipBombExceedingMaxBytes() throws Exception {
+        byte[] original = "{\"nodes\":[\"vless://a\",\"vless://b\"]}".getBytes(StandardCharsets.UTF_8);
+        ByteArrayOutputStream gzBuf = new ByteArrayOutputStream();
+        try (GZIPOutputStream gz = new GZIPOutputStream(gzBuf)) {
+            gz.write(original);
+        }
+        byte[] compressedValid = gzBuf.toByteArray();
+
+        // 16 KiB of zeros compresses to < 100 bytes, exceeding maxBytes = 2048 upon decompression
+        byte[] bombRaw = new byte[16 * 1024];
+        ByteArrayOutputStream bombGz = new ByteArrayOutputStream();
+        try (GZIPOutputStream gz = new GZIPOutputStream(bombGz)) {
+            gz.write(bombRaw);
+        }
+        byte[] compressedBomb = bombGz.toByteArray();
+        assertTrue(compressedBomb.length < 512);
+
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/gzip-ok", exchange -> {
+            exchange.getResponseHeaders().set("Content-Encoding", "gzip");
+            exchange.sendResponseHeaders(200, compressedValid.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(compressedValid);
+            }
+        });
+        server.createContext("/gzip-bomb", exchange -> {
+            exchange.getResponseHeaders().set("Content-Encoding", "gzip");
+            exchange.sendResponseHeaders(200, compressedBomb.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(compressedBomb);
+            }
+        });
+        server.start();
+
+        try {
+            CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher();
+            String okUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/gzip-ok";
+            String bombUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/gzip-bomb";
+
+            byte[] decompressed = fetcher.fetchBytes(List.of(okUrl), null, 3000, 2048);
+            assertArrayEquals(original, decompressed);
+
+            IOException ex = assertThrows(IOException.class, () ->
+                    fetcher.fetchBytes(List.of(bombUrl), null, 3000, 2048));
+            assertNotNullCauseMessage(ex, "maxbytes");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    public void fetchBytes_systemDnsFirstSucceedsWhenDohEndpointsAreUnreachable() throws Exception {
+        byte[] expected = "system-dns-ok".getBytes(StandardCharsets.UTF_8);
+        AtomicInteger dohHits = new AtomicInteger(0);
+
+        // Unreachable / failing DoH server
+        HttpServer deadDoh = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        deadDoh.createContext("/dns-query", exchange -> {
+            dohHits.incrementAndGet();
+            exchange.sendResponseHeaders(500, -1);
+        });
+        deadDoh.start();
+
+        HttpServer target = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        target.createContext("/sub", exchange -> {
+            exchange.sendResponseHeaders(200, expected.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(expected);
+            }
+        });
+        target.start();
+
+        try {
+            String deadDohUrl = "http://127.0.0.1:" + deadDoh.getAddress().getPort() + "/dns-query";
+            CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher(new DoHResolver(List.of(deadDohUrl)));
+            String targetUrl = "http://localhost:" + target.getAddress().getPort() + "/sub";
+
+            byte[] actual = fetcher.fetchBytes(List.of(targetUrl), null, 3000, 64 * 1024);
+            assertArrayEquals(expected, actual);
+            assertEquals("System DNS should succeed without hitting DoH fallback", 0, dohHits.get());
+        } finally {
+            deadDoh.stop(0);
+            target.stop(0);
         }
     }
 
