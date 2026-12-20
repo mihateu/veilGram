@@ -18,6 +18,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -335,9 +336,11 @@ public final class TwoStageNodeSelector {
             }
 
             List<Phase1Candidate> reachable = new ArrayList<>();
+            long futureTimeoutMs = tcpTimeoutMs + 1000L;
             for (int i = 0; i < futures.size(); i++) {
+                Future<Phase1Candidate> future = futures.get(i);
                 try {
-                    Phase1Candidate candidate = futures.get(i).get();
+                    Phase1Candidate candidate = future.get(futureTimeoutMs, TimeUnit.MILLISECONDS);
                     if (candidate != null) {
                         reachable.add(candidate);
                         reachableIdsOut.add(candidate.node.getId());
@@ -346,6 +349,9 @@ public final class TwoStageNodeSelector {
                     Thread.currentThread().interrupt();
                     SafeLogger.warn(TAG, "Phase 1 probe interrupted");
                     break;
+                } catch (TimeoutException e) {
+                    future.cancel(true);
+                    SafeLogger.warn(TAG, "Phase 1 probe timed out after " + futureTimeoutMs + " ms");
                 } catch (ExecutionException e) {
                     SafeLogger.warn(TAG, "Phase 1 probe execution error: " + e.getMessage());
                 }

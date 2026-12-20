@@ -351,6 +351,7 @@ public class SubscriptionParserTest {
         assertTrue(OutboundNodeValidator.isForbiddenTargetHost("0x7f.0x0.0x0.0x1"));
         assertTrue(OutboundNodeValidator.isForbiddenTargetHost("0x7f.0x1"));
         assertTrue(OutboundNodeValidator.isForbiddenTargetHost("router"));
+        assertTrue(OutboundNodeValidator.isForbiddenTargetHost("home.arpa"));
         assertTrue(OutboundNodeValidator.isForbiddenTargetHost("db.internal"));
         assertTrue(OutboundNodeValidator.isForbiddenTargetHost("printer.lan"));
         assertTrue(OutboundNodeValidator.isForbiddenTargetHost("64:ff9b::127.0.0.1"));
@@ -358,5 +359,21 @@ public class SubscriptionParserTest {
         assertFalse(OutboundNodeValidator.isForbiddenTargetHost("64:ff9b::198.51.100.1"));
         assertFalse(OutboundNodeValidator.isForbiddenTargetHost("2002:c633:6401::1"));
         assertFalse(OutboundNodeValidator.isForbiddenTargetHost("vpn.xn--p1ai"));
+
+        OutboundNode upperHost = OutboundNode.builder()
+                .displayName("NodeUpper")
+                .protocol(OutboundNode.Protocol.VLESS)
+                .host("DE1.Example.COM")
+                .port(443)
+                .credential("550e8400-e29b-41d4-a716-446655440000")
+                .build();
+        OutboundNode lowerHost = OutboundNode.builder()
+                .displayName("NodeLower")
+                .protocol(OutboundNode.Protocol.VLESS)
+                .host("de1.example.com")
+                .port(443)
+                .credential("550e8400-e29b-41d4-a716-446655440000")
+                .build();
+        assertEquals(lowerHost.getId(), upperHost.getId());
     }
 }

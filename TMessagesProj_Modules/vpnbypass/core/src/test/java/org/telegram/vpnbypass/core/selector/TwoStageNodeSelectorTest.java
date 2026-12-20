@@ -478,4 +478,43 @@ public class TwoStageNodeSelectorTest {
         assertFalse(selector.isBlockedForTelegram("cell:test", n1.getId(), 2000L));
         assertFalse(selector.isBlockedForTelegram("wifi:test", n1.getId(), 1000L + TwoStageNodeSelector.NEGATIVE_CACHE_TTL_MS));
     }
+
+    @Test
+    public void selectBestNode_stalledPhase1Prober_timesOutAndSelectsHealthyNode() {
+        final OutboundNode stalled = makeNode("Stalled-Node", "203.0.113.50", 443, true);
+        final OutboundNode healthy = makeNode("Healthy-Node", "203.0.113.51", 443, true);
+
+        TwoStageNodeSelector selector = new TwoStageNodeSelector(
+                new TcpRttProber() {
+                    @Override
+                    public long measureRttMs(OutboundNode node, int timeoutMs) {
+                        if (node.getId().equals(stalled.getId())) {
+                            try {
+                                Thread.sleep(5000L);
+                            } catch (InterruptedException ignored) {
+                                Thread.currentThread().interrupt();
+                            }
+                            return 10L;
+                        }
+                        return 25L;
+                    }
+                },
+                new MultiCandidateVerifier() {
+                    @Override
+                    public Map<String, TunnelCheckResult> verifyCandidates(List<OutboundNode> topCandidates, int timeoutMs) {
+                        Map<String, TunnelCheckResult> map = new HashMap<>();
+                        for (OutboundNode n : topCandidates) {
+                            map.put(n.getId(), new TunnelCheckResult(50L, true));
+                        }
+                        return map;
+                    }
+                },
+                50,
+                500
+        );
+
+        SelectionOutcome outcome = selector.selectBestNode(
+                Arrays.asList(stalled, healthy), "wifi:timeout", null, null, false, 1000L);
+        assertEquals(healthy, outcome.selectedNode);
+    }
 }

@@ -132,6 +132,7 @@ public final class OutboundNodeValidator {
                 || "ip6-localhost".equals(lower)
                 || "broadcasthost".equals(lower)
                 || "local".equals(lower)
+                || "home.arpa".equals(lower)
                 || lower.endsWith(".localhost")
                 || lower.endsWith(".local")
                 || lower.endsWith(".localdomain")

@@ -6,6 +6,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.regex.Pattern;
 
@@ -387,7 +388,8 @@ public final class OutboundNode {
     private static String computeId(Protocol protocol, String host, int port, String credential) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
-            String canonical = protocol.name() + "|" + host + "|" + port + "|" + credential;
+            String normalizedHost = host != null ? host.toLowerCase(Locale.ROOT) : "";
+            String canonical = protocol.name() + "|" + normalizedHost + "|" + port + "|" + credential;
             byte[] digest = md.digest(canonical.getBytes(StandardCharsets.UTF_8));
             char[] hex = new char[16];
             for (int i = 0; i < 8; i++) {

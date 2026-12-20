@@ -201,9 +201,23 @@ public final class SignedManifestVerifier {
                 + iat + "\n"
                 + exp + "\n"
                 + saltB64 + "\n"
-                + String.join(",", sortedMirrors) + "\n"
+                + joinComma(sortedMirrors) + "\n"
                 + slotLines;
         return msg.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static String joinComma(List<String> items) {
+        if (items == null || items.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < items.size(); i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            sb.append(items.get(i));
+        }
+        return sb.toString();
     }
 
     private static void verifyEd25519Signature(byte[] pubKey32, byte[] message, byte[] sigBytes)

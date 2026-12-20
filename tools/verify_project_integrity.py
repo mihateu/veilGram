@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -45,6 +46,8 @@ APPROVED_UPSTREAM_HOOKS = {
     "TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java",
     "TMessagesProj/src/main/java/org/telegram/ui/ProxyListActivity.java",
     "TMessagesProj/src/main/java/org/telegram/ui/web/BotWebViewContainer.java",
+    "TMessagesProj_AppHuawei/agconnect-services.json",
+    "TMessagesProj_AppHuawei/google-services.json",
     "TMessagesProj_AppHuawei/src/main/java/org/telegram/messenger/HuaweiApplicationLoader.java",
 }
 
@@ -373,6 +376,80 @@ def check_security_invariants(repo_root: Path, changed_paths: list[str]) -> list
             syn = run_cmd(["bash", "-n", str(p)], repo_root, capture=True)
             if syn.returncode != 0:
                 errors.append(f"bash -n syntax check failed for {rel}: {syn.stderr.strip()}")
+
+    # 7. APP_PACKAGE alignment across gradle.properties, google-services.json, and agconnect-services.json
+    gradle_props = repo_root / "gradle.properties"
+    app_package = None
+    if gradle_props.exists():
+        for line in gradle_props.read_text(encoding="utf-8").splitlines():
+            m = re.match(r"^\s*APP_PACKAGE\s*=\s*(\S+)\s*$", line)
+            if m:
+                app_package = m.group(1)
+                break
+    if not app_package:
+        errors.append("Could not find APP_PACKAGE in gradle.properties")
+    else:
+        gs_path = repo_root / "TMessagesProj_AppHuawei" / "google-services.json"
+        if not gs_path.is_file():
+            errors.append("Missing TMessagesProj_AppHuawei/google-services.json")
+        else:
+            try:
+                gs_data = json.loads(gs_path.read_text(encoding="utf-8"))
+                gs_pkgs = {
+                    c.get("client_info", {}).get("android_client_info", {}).get("package_name")
+                    for c in gs_data.get("client", [])
+                    if isinstance(c, dict)
+                }
+                if app_package not in gs_pkgs:
+                    errors.append(
+                        f"TMessagesProj_AppHuawei/google-services.json missing client entry for APP_PACKAGE={app_package}"
+                    )
+            except (json.JSONDecodeError, TypeError) as exc:
+                errors.append(f"Invalid JSON in TMessagesProj_AppHuawei/google-services.json: {exc}")
+
+        agc_path = repo_root / "TMessagesProj_AppHuawei" / "agconnect-services.json"
+        if not agc_path.is_file():
+            errors.append("Missing TMessagesProj_AppHuawei/agconnect-services.json")
+        else:
+            try:
+                agc_data = json.loads(agc_path.read_text(encoding="utf-8"))
+                agc_client_pkg = agc_data.get("client", {}).get("package_name")
+                agc_app_info_pkg = agc_data.get("app_info", {}).get("package_name")
+                agc_app_infos = {
+                    entry.get("package_name")
+                    for entry in agc_data.get("appInfos", [])
+                    if isinstance(entry, dict)
+                }
+                if agc_client_pkg != app_package or agc_app_info_pkg != app_package or app_package not in agc_app_infos:
+                    errors.append(
+                        f"TMessagesProj_AppHuawei/agconnect-services.json not aligned with APP_PACKAGE={app_package}"
+                    )
+            except (json.JSONDecodeError, TypeError) as exc:
+                errors.append(f"Invalid JSON in TMessagesProj_AppHuawei/agconnect-services.json: {exc}")
+
+    # 8. Android API 23 compatibility scan across vpnbypass main sources
+    forbidden_api_gt_23 = (
+        "String.join(",
+        "java.util.Base64",
+        "List.of(",
+        "Map.of(",
+        "Set.of(",
+        "java.nio.file.",
+    )
+    main_roots = (
+        repo_root / "TMessagesProj_Modules" / "vpnbypass" / "core" / "src" / "main",
+        repo_root / "TMessagesProj_Modules" / "vpnbypass" / "src" / "main",
+    )
+    for root_dir in main_roots:
+        if not root_dir.exists():
+            continue
+        for java_file in sorted(root_dir.rglob("*.java")):
+            text = java_file.read_text(encoding="utf-8", errors="replace")
+            for token in forbidden_api_gt_23:
+                if token in text:
+                    errors.append(
+                        f"Android API > 23 stdlib call '{token}' in {java_file.relative_to(repo_root)}"
+                    )
 
     return errors
 
