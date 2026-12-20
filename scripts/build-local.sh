@@ -103,6 +103,7 @@ if [ -n "${RELEASE_KEY_PASSWORD:-}" ]; then
 fi
 
 pushd "${REPO_ROOT}" >/dev/null
+python3 "${REPO_ROOT}/tools/gen_native_credentials.py"
 ./gradlew "${GRADLE_ARGS[@]}" --stacktrace
 popd >/dev/null
 

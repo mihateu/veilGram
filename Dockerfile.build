@@ -59,9 +59,7 @@ ARG RELEASE_KEY_PASSWORD=android
 WORKDIR /workspace
 COPY . /workspace
 
-RUN if [ -n "${TELEGRAM_APP_ID}" ] && [ -n "${TELEGRAM_APP_HASH}" ]; then \
-        python3 -c 'import pathlib, re, sys; p = pathlib.Path("TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java"); t = p.read_text(); t = re.sub(r"APP_ID = \d+;", f"APP_ID = {sys.argv[1]};", t); t = re.sub(r"APP_HASH = \"[^\"]*\";", f"APP_HASH = \"{sys.argv[2]}\";", t); p.write_text(t)' "${TELEGRAM_APP_ID}" "${TELEGRAM_APP_HASH}"; \
-    fi
+RUN python3 tools/gen_native_credentials.py
 
 RUN if [ ! -f TMessagesProj/config/release.keystore ]; then \
         echo "WARNING: Generating ephemeral release.keystore for Docker build; mount a persistent keystore in production." >&2 && \

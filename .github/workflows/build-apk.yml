@@ -119,16 +119,7 @@ jobs:
             echo "${AGCONNECT_SERVICES_JSON_B64}" | base64 -d > TMessagesProj_AppHuawei/agconnect-services.json
           fi
 
-          if [ -n "${TELEGRAM_APP_ID}" ] && [ -n "${TELEGRAM_APP_HASH}" ]; then
-            python3 - <<'PY'
-          import os, pathlib, re
-          p = pathlib.Path("TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java")
-          text = p.read_text(encoding="utf-8")
-          text = re.sub(r"APP_ID = \d+;", f"APP_ID = {os.environ['TELEGRAM_APP_ID']};", text)
-          text = re.sub(r'APP_HASH = "[^"]*";', f'APP_HASH = "{os.environ["TELEGRAM_APP_HASH"]}";', text)
-          p.write_text(text, encoding="utf-8")
-          PY
-          fi
+          python3 tools/gen_native_credentials.py
 
       - name: Build libxray.aar (arm64-v8a, armeabi-v7a, x86, x86_64)
         env:

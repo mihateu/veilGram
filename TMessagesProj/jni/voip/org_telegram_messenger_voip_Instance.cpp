@@ -40,6 +40,12 @@
 #include "VpnSocks5Transport.h"
 #include "VpnSocks5SocketServer.h"
 
+#if defined(__has_include)
+#if __has_include("VpnApiCredentialsGenerated.h")
+#include "VpnApiCredentialsGenerated.h"
+#endif
+#endif
+
 using namespace tgcalls;
 
 const auto RegisterTagV2_4_0_1 = Register<InstanceV2Impl>();
@@ -1644,4 +1650,31 @@ JNIEXPORT void JNICALL Java_org_telegram_messenger_voip_NativeInstance_setVpnByp
     cfg.username = tgvoip::jni::JavaStringToStdString(env, user);
     cfg.password = tgvoip::jni::JavaStringToStdString(env, pass);
     tgvpn::VpnSocks5Transport::SetGlobalConfig(cfg);
+}
+
+extern "C"
+JNIEXPORT jint JNICALL Java_org_telegram_messenger_voip_NativeInstance_getVpnNativeAppId(JNIEnv *env, jclass clazz) {
+#if defined(TGVPN_HAS_NATIVE_APP_CREDS) && TGVPN_HAS_NATIVE_APP_CREDS == 1
+    return static_cast<jint>(decodeAppId());
+#else
+    return 0;
+#endif
+}
+
+extern "C"
+JNIEXPORT jstring JNICALL Java_org_telegram_messenger_voip_NativeInstance_getVpnNativeAppHash(JNIEnv *env, jclass clazz) {
+#if defined(TGVPN_HAS_NATIVE_APP_CREDS) && TGVPN_HAS_NATIVE_APP_CREDS == 1
+    char buf[65];
+    jstring res = nullptr;
+    if (decodeAppHash(buf)) {
+        res = env->NewStringUTF(buf);
+    }
+    volatile char *wipe = buf;
+    for (size_t i = 0; i < sizeof(buf); ++i) {
+        wipe[i] = 0;
+    }
+    return res;
+#else
+    return nullptr;
+#endif
 }

@@ -347,7 +347,7 @@ def check_security_invariants(repo_root: Path, changed_paths: list[str]) -> list
             errors.append("DoHResolver.java must validate resolved IPs with OutboundNodeValidator.isForbiddenTargetHost")
 
     # 5. No private keys / keystores tracked or added
-    sensitive_suffixes = (".secret.json", ".keystore", ".jks", ".pem")
+    sensitive_suffixes = (".secret.json", ".secrets.env", ".keystore", ".jks", ".pem")
     ls_res = run_cmd(["git", "ls-files"], repo_root)
     if ls_res.returncode != 0:
         errors.append(f"git ls-files failed: {ls_res.stderr.strip()}")

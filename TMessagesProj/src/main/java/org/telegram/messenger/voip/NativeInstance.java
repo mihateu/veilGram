@@ -341,4 +341,6 @@ public class NativeInstance {
     public native void setConferenceCallId(long call_id);
     public static native String[] getAllVersions();
     public static native void setVpnBypassSocks5Config(boolean enabled, boolean failClosed, String host, int port, String user, String pass);
+    public static native int getVpnNativeAppId();
+    public static native String getVpnNativeAppHash();
 }

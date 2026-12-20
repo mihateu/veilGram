@@ -193,12 +193,25 @@ public class ApplicationLoader extends Application {
         return null;
     }
 
+    private static void loadNativeApiCredentials() {
+        try {
+            int nativeAppId = NativeInstance.getVpnNativeAppId();
+            String nativeAppHash = NativeInstance.getVpnNativeAppHash();
+            if (nativeAppId > 0 && !TextUtils.isEmpty(nativeAppHash)) {
+                BuildVars.APP_ID = nativeAppId;
+                BuildVars.APP_HASH = nativeAppHash;
+            }
+        } catch (Throwable ignore) {
+        }
+    }
+
     public static void postInitApplication() {
         if (applicationInited || applicationContext == null) {
             return;
         }
         applicationInited = true;
         NativeLoader.initNativeLibs(ApplicationLoader.applicationContext);
+        loadNativeApiCredentials();
 
         try {
             LocaleController.getInstance(); //TODO improve
@@ -345,6 +358,7 @@ public class ApplicationLoader extends Application {
         }
 
         NativeLoader.initNativeLibs(ApplicationLoader.applicationContext);
+        loadNativeApiCredentials();
 
         try {
             ConnectionsManager.native_setJava(false);

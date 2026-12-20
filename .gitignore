@@ -16,6 +16,8 @@ TMessagesProj_AppHuawei/afat/
 TMessagesProj/jni/ffmpeg/build_android
 .superpowers/
 *.secret.json
+*.secrets.env
+TMessagesProj/jni/voip/VpnApiCredentialsGenerated.h
 tools/sub-admin/.venv/
 **/build/
 **/.gradle/

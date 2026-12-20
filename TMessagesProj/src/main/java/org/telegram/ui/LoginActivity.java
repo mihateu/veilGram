@@ -798,11 +798,12 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
             });
         }
 
+        proxyButtonVisible = true;
         proxyButtonView = new ImageView(context);
         proxyButtonView.setImageDrawable(proxyDrawable = new ProxyDrawable(context));
         proxyButtonView.setOnClickListener(v -> presentFragment(new ProxyListActivity()));
-        proxyButtonView.setAlpha(0f);
-        proxyButtonView.setVisibility(View.GONE);
+        proxyButtonView.setAlpha(1f);
+        proxyButtonView.setVisibility(View.VISIBLE);
         sizeNotifierFrameLayout.addView(proxyButtonView, LayoutHelper.createFrame(32, 32, Gravity.RIGHT | Gravity.TOP, 16, 16, 16, 16));
         updateProxyButton(false, true);
 
@@ -9173,7 +9174,11 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
     }
 
     private void showProxyButton(boolean show, boolean animated) {
-        if (show == proxyButtonVisible) {
+        if (proxyButtonView == null) {
+            return;
+        }
+        boolean currentlyVisible = proxyButtonView.getVisibility() == View.VISIBLE && proxyButtonView.getAlpha() >= 0.99f;
+        if (show == proxyButtonVisible && show == currentlyVisible) {
             return;
         }
         if (showProxyButtonDelayed != null) {
@@ -9182,6 +9187,9 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
         }
         proxyButtonVisible = show;
         proxyButtonView.clearAnimation();
+        if (show) {
+            proxyButtonView.bringToFront();
+        }
         if (animated) {
             proxyButtonView.setVisibility(View.VISIBLE);
             proxyButtonView.animate().alpha(show ? 1 : 0).withEndAction(() -> {
