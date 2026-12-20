@@ -33,6 +33,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -652,7 +653,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             return;
         }
         Context context = getParentActivity();
-        FrameLayout container = new FrameLayout(context);
+        LinearLayout container = new LinearLayout(context);
+        container.setOrientation(LinearLayout.VERTICAL);
         EditTextBoldCursor editText = new EditTextBoldCursor(context);
         editText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
         ThemeBind.textColor(editText, Theme.key_windowBackgroundWhiteBlackText);
@@ -663,7 +665,18 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         editText.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         editText.setMaxLines(4);
         editText.setPadding(0, AndroidUtilities.dp(6), 0, AndroidUtilities.dp(6));
-        container.addView(editText, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP | Gravity.LEFT, 24, 8, 24, 8));
+        container.addView(editText, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 24, 8, 24, 8));
+
+        TextView clearView = null;
+        if (VpnBypassController.getInstance().getUiSnapshot().hasCredential) {
+            clearView = new TextView(context);
+            clearView.setText("Удалить текущую подписку");
+            clearView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+            ThemeBind.textColor(clearView, Theme.key_text_RedRegular);
+            clearView.setPadding(AndroidUtilities.dp(24), AndroidUtilities.dp(10), AndroidUtilities.dp(24), AndroidUtilities.dp(6));
+            clearView.setBackground(Theme.getSelectorDrawable(false));
+            container.addView(clearView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        }
 
         AlertDialog.Builder builder = new AlertDialog.Builder(context);
         builder.setTitle("Ключ / URL подписки");
@@ -673,6 +686,14 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         builder.setNegativeButton(getString(R.string.Cancel), null);
         AlertDialog dialog = builder.create();
         showDialog(dialog);
+
+        if (clearView != null) {
+            clearView.setOnClickListener(v -> {
+                VpnBypassController.getInstance().clearSubscription();
+                dialog.dismiss();
+                updateRows(true);
+            });
+        }
 
         View saveBtn = dialog.getButton(DialogInterface.BUTTON_POSITIVE);
         if (saveBtn != null) {

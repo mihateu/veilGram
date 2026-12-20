@@ -444,4 +444,38 @@ public class TwoStageNodeSelectorTest {
                 Arrays.asList(current, backup), "wifi:r1", current, 25L, false, 2000L);
         assertNull(allBlockedOutcome.selectedNode);
     }
+
+    @Test
+    public void isBlockedForTelegram_reflectsNegativeCacheAndTtlExpiry() {
+        final OutboundNode n1 = makeNode("Blocked-Node", "203.0.113.10", 443, true);
+        final OutboundNode n2 = makeNode("Healthy-Node", "203.0.113.11", 443, true);
+
+        TwoStageNodeSelector selector = new TwoStageNodeSelector(
+                new TcpRttProber() {
+                    @Override
+                    public long measureRttMs(OutboundNode node, int timeoutMs) {
+                        return 15L;
+                    }
+                },
+                new MultiCandidateVerifier() {
+                    @Override
+                    public Map<String, TunnelCheckResult> verifyCandidates(List<OutboundNode> topCandidates, int timeoutMs) {
+                        Map<String, TunnelCheckResult> map = new HashMap<>();
+                        map.put(n1.getId(), new TunnelCheckResult(-1L, false));
+                        map.put(n2.getId(), new TunnelCheckResult(40L, true));
+                        return map;
+                    }
+                }
+        );
+
+        assertFalse(selector.isBlockedForTelegram("wifi:test", null, 1000L));
+        assertFalse(selector.isBlockedForTelegram("wifi:test", n1.getId(), 1000L));
+
+        selector.selectBestNode(Arrays.asList(n1, n2), "wifi:test", null, null, false, 1000L);
+
+        assertTrue(selector.isBlockedForTelegram("wifi:test", n1.getId(), 2000L));
+        assertFalse(selector.isBlockedForTelegram("wifi:test", n2.getId(), 2000L));
+        assertFalse(selector.isBlockedForTelegram("cell:test", n1.getId(), 2000L));
+        assertFalse(selector.isBlockedForTelegram("wifi:test", n1.getId(), 1000L + TwoStageNodeSelector.NEGATIVE_CACHE_TTL_MS));
+    }
 }

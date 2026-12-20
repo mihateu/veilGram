@@ -47,7 +47,8 @@ public final class VpnBypassController {
     private static final String TAG = "VpnBypassController";
     private static final String MAIN_INSTANCE_ID = "main";
     private static final String PROBE_INSTANCE_ID = "probe";
-    private static final long GO_MEMORY_LIMIT_MIB = 64L;
+    private static final long GO_MEMORY_LIMIT_MIB = 24L;
+    private static final long NETWORK_HANDOFF_DEBOUNCE_MS = 1500L;
     private static final int MANIFEST_FETCH_TIMEOUT_MS = 10_000;
     private static final int SUBSCRIPTION_FETCH_TIMEOUT_MS = 12_000;
 
@@ -139,6 +140,7 @@ public final class VpnBypassController {
     private volatile boolean pushFailed;
     private volatile String lastError = "";
     private volatile ScheduledFuture<?> idleSleepFuture;
+    private volatile ScheduledFuture<?> networkChangeFuture;
 
     private final TwoStageNodeSelector nodeSelector;
 
@@ -210,7 +212,7 @@ public final class VpnBypassController {
             stateMachine.onEnableChanged(enabled, nowMs);
 
             if (!enabled) {
-                cancelIdleSleepTimerLocked();
+                cancelTimersLocked();
                 stopXrayAndClearSessionLocked(false);
                 applyCurrentRoutingLocked();
                 updateNotificationsKeepaliveLocked();
@@ -277,7 +279,7 @@ public final class VpnBypassController {
             vaultData = new AndroidKeystoreVault.VaultData();
             nodeSelector.clearNegativeCache();
             stateMachine.onEnableChanged(false, System.currentTimeMillis());
-            cancelIdleSleepTimerLocked();
+            cancelTimersLocked();
             stopXrayAndClearSessionLocked(false);
             applyCurrentRoutingLocked();
             updateNotificationsKeepaliveLocked();
@@ -365,7 +367,22 @@ public final class VpnBypassController {
             BypassLifecycleStateMachine.State state = stateMachine.getState();
             if (state == BypassLifecycleStateMachine.State.WARMING_UP
                     || state == BypassLifecycleStateMachine.State.ERROR_NO_TELEGRAM_NODES) {
+                cancelNetworkChangeTimerLocked();
                 scheduleConnectAsync(false);
+            } else if (state == BypassLifecycleStateMachine.State.ACTIVE_TUNNEL
+                    || state == BypassLifecycleStateMachine.State.ACTIVE_KEEPALIVE) {
+                cancelNetworkChangeTimerLocked();
+                final long expectedGen = generation.get();
+                networkChangeFuture = worker.schedule(() -> {
+                    synchronized (stateLock) {
+                        if (generation.get() != expectedGen
+                                || !stateMachine.shouldRunXrayCore()
+                                || activeCalls.get() > 0) {
+                            return;
+                        }
+                    }
+                    ensureTunnelActiveInternal(expectedGen, false, false, true);
+                }, NETWORK_HANDOFF_DEBOUNCE_MS, TimeUnit.MILLISECONDS);
             }
         }
     }
@@ -546,12 +563,12 @@ public final class VpnBypassController {
 
     private void scheduleConnectAsync(boolean forceReselect) {
         final long expectedGen = generation.get();
-        worker.execute(() -> ensureTunnelActiveInternal(expectedGen, forceReselect, false));
+        worker.execute(() -> ensureTunnelActiveInternal(expectedGen, forceReselect, false, false));
     }
 
     private void scheduleRefreshAndReconnectAsync() {
         final long expectedGen = generation.get();
-        worker.execute(() -> ensureTunnelActiveInternal(expectedGen, false, true));
+        worker.execute(() -> ensureTunnelActiveInternal(expectedGen, false, true, false));
     }
 
     private void scheduleRefreshOnlyAsync() {
@@ -570,7 +587,12 @@ public final class VpnBypassController {
         });
     }
 
-    private void ensureTunnelActiveInternal(long expectedGen, boolean forceReselect, boolean forceRefresh) {
+    private void ensureTunnelActiveInternal(
+            long expectedGen,
+            boolean forceReselect,
+            boolean forceRefresh,
+            boolean forceVerifyCurrent
+    ) {
         if (generation.get() != expectedGen || !stateMachine.shouldRunXrayCore()) {
             return;
         }
@@ -587,6 +609,22 @@ public final class VpnBypassController {
             if (!dataSnapshot.hasCredential()) {
                 lastError = "Подписка не настроена";
                 return;
+            }
+
+            if (!forceReselect && !forceRefresh
+                    && activeSessionCredentials == null
+                    && !dataSnapshot.cachedNodes.isEmpty()
+                    && dataSnapshot.selectedNodeId != null
+                    && !dataSnapshot.selectedNodeId.isEmpty()) {
+                OutboundNode fastNode = findNodeById(dataSnapshot.cachedNodes, dataSnapshot.selectedNodeId);
+                if (fastNode != null
+                        && !nodeSelector.isBlockedForTelegram(safeNetworkKey(), fastNode.getId(), System.currentTimeMillis())) {
+                    try {
+                        activateOperationalTunnel(expectedGen, fastNode, 0L, false);
+                    } catch (IOException | RuntimeException e) {
+                        SafeLogger.warn(TAG, "Fast-start on lastKnownGoodNode failed; falling back to full selection");
+                    }
+                }
             }
 
             long nowSec = System.currentTimeMillis() / 1000L;
@@ -619,9 +657,10 @@ public final class VpnBypassController {
             }
 
             OutboundNode currentHint = forceReselect ? null : stateMachine.getActiveNode();
-            Long currentRttHint = forceReselect || currentHint == null
+            long activeRtt = stateMachine.getActiveRttMs();
+            Long currentRttHint = (forceReselect || forceVerifyCurrent || currentHint == null || activeRtt <= 0L)
                     ? null
-                    : Long.valueOf(Math.max(1L, stateMachine.getActiveRttMs()));
+                    : Long.valueOf(activeRtt);
 
             TwoStageNodeSelector.SelectionOutcome outcome = nodeSelector.selectBestNode(
                     dataSnapshot.cachedNodes,
@@ -667,35 +706,7 @@ public final class VpnBypassController {
                 return;
             }
 
-            List<Integer> ports = allocateDistinctLoopbackPorts(2);
-            SessionCredentials creds = SessionCredentials.generate(ports.get(0), ports.get(1));
-            boolean enableHttp = webViewRefCount.get() > 0;
-            String opConfig = XrayConfigSynthesizer.synthesizeOperationalConfig(
-                    outcome.selectedNode,
-                    creds,
-                    enableHttp
-            );
-            LibXrayBridge.startInstance(MAIN_INSTANCE_ID, opConfig);
-
-            synchronized (stateLock) {
-                if (generation.get() != expectedGen || !stateMachine.shouldRunXrayCore()) {
-                    LibXrayBridge.stopInstance(MAIN_INSTANCE_ID);
-                    return;
-                }
-                activeSessionCredentials = creds;
-                httpInboundActive = enableHttp;
-                lastError = "";
-                stateMachine.onTunnelReady(creds, outcome.selectedNode, outcome.mtprotoRttMs);
-                vaultData.selectedNodeId = outcome.selectedNode.getId();
-                saveVaultQuietlyLocked();
-                applyCurrentRoutingLocked();
-                if (webViewRefCount.get() > 0) {
-                    WebViewProxyBridge.applyHttpProxy(appContext, creds);
-                }
-                updateNotificationsKeepaliveLocked();
-                scheduleIdleSleepIfNeededLocked();
-            }
-            signalReadyWaiters();
+            activateOperationalTunnel(expectedGen, outcome.selectedNode, outcome.mtprotoRttMs, true);
         } catch (IOException | RuntimeException e) {
             SafeLogger.error(TAG, "Tunnel activation failed", e);
             synchronized (stateLock) {
@@ -712,6 +723,53 @@ public final class VpnBypassController {
             busy.set(false);
             notifyUiChanged();
         }
+    }
+
+    private boolean activateOperationalTunnel(
+            long expectedGen,
+            OutboundNode node,
+            long mtprotoRttMs,
+            boolean persistSelectedNode
+    ) throws IOException {
+        List<Integer> ports = allocateDistinctLoopbackPorts(2);
+        SessionCredentials creds = SessionCredentials.generate(ports.get(0), ports.get(1));
+        boolean enableHttp = webViewRefCount.get() > 0;
+        String opConfig = XrayConfigSynthesizer.synthesizeOperationalConfig(node, creds, enableHttp);
+        LibXrayBridge.startInstance(MAIN_INSTANCE_ID, opConfig);
+
+        synchronized (stateLock) {
+            if (generation.get() != expectedGen || !stateMachine.shouldRunXrayCore()) {
+                LibXrayBridge.stopInstance(MAIN_INSTANCE_ID);
+                return false;
+            }
+            activeSessionCredentials = creds;
+            httpInboundActive = enableHttp;
+            lastError = "";
+            stateMachine.onTunnelReady(creds, node, mtprotoRttMs);
+            if (persistSelectedNode) {
+                vaultData.selectedNodeId = node.getId();
+                saveVaultQuietlyLocked();
+            }
+            applyCurrentRoutingLocked();
+            if (webViewRefCount.get() > 0) {
+                WebViewProxyBridge.applyHttpProxy(appContext, creds);
+            }
+            updateNotificationsKeepaliveLocked();
+            scheduleIdleSleepIfNeededLocked();
+        }
+        signalReadyWaiters();
+        notifyUiChanged();
+        return true;
+    }
+
+    private static OutboundNode findNodeById(List<OutboundNode> nodes, String nodeId) {
+        for (int i = 0; i < nodes.size(); i++) {
+            OutboundNode node = nodes.get(i);
+            if (node != null && nodeId.equals(node.getId())) {
+                return node;
+            }
+        }
+        return null;
     }
 
     private void refreshSubscriptionInternal(long expectedGen) {
@@ -839,7 +897,7 @@ public final class VpnBypassController {
             }
             vaultData = new AndroidKeystoreVault.VaultData();
             nodeSelector.clearNegativeCache();
-            cancelIdleSleepTimerLocked();
+            cancelTimersLocked();
             stopXrayAndClearSessionLocked(false);
             lastError = "Подписка отозвана оператором";
             applyCurrentRoutingLocked();
@@ -936,11 +994,24 @@ public final class VpnBypassController {
         idleSleepFuture = worker.schedule(this::onIdleSleepCheckTick, delayMs, TimeUnit.MILLISECONDS);
     }
 
+    private void cancelTimersLocked() {
+        cancelIdleSleepTimerLocked();
+        cancelNetworkChangeTimerLocked();
+    }
+
     private void cancelIdleSleepTimerLocked() {
         ScheduledFuture<?> future = idleSleepFuture;
         if (future != null) {
             future.cancel(false);
             idleSleepFuture = null;
+        }
+    }
+
+    private void cancelNetworkChangeTimerLocked() {
+        ScheduledFuture<?> future = networkChangeFuture;
+        if (future != null) {
+            future.cancel(false);
+            networkChangeFuture = null;
         }
     }
 

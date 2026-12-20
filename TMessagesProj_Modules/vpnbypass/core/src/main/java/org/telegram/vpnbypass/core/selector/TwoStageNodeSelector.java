@@ -270,6 +270,10 @@ public final class TwoStageNodeSelector {
         blockedForTgCache.remove(normalizeNetworkKey(networkKey));
     }
 
+    public boolean isBlockedForTelegram(String networkKey, String nodeId, long nowMs) {
+        return nodeId != null && isNodeBlocked(normalizeNetworkKey(networkKey), nodeId, nowMs);
+    }
+
     private static boolean containsNodeId(List<OutboundNode> allNodes, OutboundNode target) {
         if (target == null || allNodes == null) {
             return false;
