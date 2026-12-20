@@ -24,6 +24,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         gcc \
         git \
         libc6-dev \
+        nasm \
         python3 \
         unzip \
     && rm -rf /var/lib/apt/lists/*

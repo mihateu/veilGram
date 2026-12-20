@@ -1,6 +1,7 @@
 #include "VpnSocks5SocketServer.h"
 
 #include "rtc_base/buffer.h"
+#include "rtc_base/physical_socket_server.h"
 #include "rtc_base/socket.h"
 #include "rtc_base/socket_address.h"
 #include "rtc_base/thread.h"
@@ -650,7 +651,8 @@ class ProxiedStaticThreads final : public tgcalls::Threads {
 public:
     ProxiedStaticThreads() {
         network_ = std::make_unique<webrtc::Thread>(
-            std::make_unique<VpnSocks5SocketServer>(webrtc::SocketServer::CreateDefault()));
+            std::make_unique<VpnSocks5SocketServer>(
+                std::make_unique<webrtc::PhysicalSocketServer>()));
         network_->SetName("tgc-net", nullptr);
         network_->Start();
 

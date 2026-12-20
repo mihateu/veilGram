@@ -19,3 +19,7 @@ TMessagesProj/jni/ffmpeg/build_android
 tools/sub-admin/.venv/
 **/build/
 **/.gradle/
+**/.cxx/
+build-out/
+TMessagesProj_Modules/vpnbypass/libs/*.aar
+TMessagesProj_Modules/vpnbypass/libs/*.jar

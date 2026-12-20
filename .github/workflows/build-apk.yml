@@ -66,6 +66,11 @@ jobs:
       - name: Set up Android SDK, NDK 27.2.12479018 & CMake 3.22.1
         uses: android-actions/setup-android@v3
 
+      - name: Install native build dependencies (nasm)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm
+
       - name: Install Android SDK components
         run: |
           yes | sdkmanager --licenses >/dev/null || true

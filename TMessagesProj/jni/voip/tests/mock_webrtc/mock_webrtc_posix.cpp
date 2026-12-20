@@ -1,3 +1,4 @@
+#include "rtc_base/physical_socket_server.h"
 #include "rtc_base/socket_server.h"
 #include "rtc_base/thread.h"
 #include "tgcalls/StaticThreads.h"
@@ -376,6 +377,27 @@ void MockPosixSocket::DispatchPollEvents(short revents) {
 
 std::unique_ptr<SocketServer> SocketServer::CreateDefault() {
     return std::make_unique<MockPosixSocketServer>();
+}
+
+PhysicalSocketServer::PhysicalSocketServer()
+    : impl_(SocketServer::CreateDefault()) {}
+
+PhysicalSocketServer::~PhysicalSocketServer() = default;
+
+Socket* PhysicalSocketServer::CreateSocket(int family, int type) {
+    return impl_->CreateSocket(family, type);
+}
+
+void PhysicalSocketServer::SetMessageQueue(Thread* queue) {
+    impl_->SetMessageQueue(queue);
+}
+
+bool PhysicalSocketServer::Wait(TimeDelta max_wait_duration, bool process_io) {
+    return impl_->Wait(max_wait_duration, process_io);
+}
+
+void PhysicalSocketServer::WakeUp() {
+    impl_->WakeUp();
 }
 
 } // namespace webrtc
