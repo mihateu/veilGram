@@ -44,6 +44,7 @@ APPROVED_UPSTREAM_HOOKS = {
     "TMessagesProj/src/main/java/org/telegram/messenger/voip/NativeInstance.java",
     "TMessagesProj/src/main/java/org/telegram/messenger/voip/VoIPService.java",
     "TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java",
+    "TMessagesProj/src/main/java/org/telegram/ui/LoginActivity.java",
     "TMessagesProj/src/main/java/org/telegram/ui/ProxyListActivity.java",
     "TMessagesProj/src/main/java/org/telegram/ui/web/BotWebViewContainer.java",
     "TMessagesProj_AppHuawei/agconnect-services.json",

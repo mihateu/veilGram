@@ -207,6 +207,8 @@ import org.telegram.ui.Components.spoilers.SpoilersTextView;
 import org.telegram.ui.Stars.ExplainStarsSheet;
 import org.telegram.ui.Stories.recorder.ButtonWithCounterView;
 import org.telegram.ui.bots.BotWebViewSheet;
+import org.telegram.vpnbypass.VpnBypassController;
+import org.telegram.vpnbypass.core.lifecycle.BypassLifecycleStateMachine;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -550,12 +552,14 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
         }
         getNotificationCenter().removeObserver(this, NotificationCenter.didUpdateConnectionState);
         getNotificationCenter().removeObserver(this, NotificationCenter.newSuggestionsAvailable);
+        NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.proxySettingsChanged);
     }
 
     @Override
     public boolean onFragmentCreate() {
         getNotificationCenter().addWeakObserver(this, NotificationCenter.didUpdateConnectionState);
         getNotificationCenter().addWeakObserver(this, NotificationCenter.newSuggestionsAvailable);
+        NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.proxySettingsChanged);
         return super.onFragmentCreate();
     }
 
@@ -985,6 +989,7 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
         if (currentViewNum >= 0 && currentViewNum < views.length) {
             views[currentViewNum].onResume();
         }
+        updateProxyButton(false, true);
     }
 
     @Override
@@ -3123,7 +3128,8 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
             settings.allow_flashcall = simcardAvailable && allowCall && allowCancelCall && allowReadCallLog;
             settings.allow_missed_call = simcardAvailable && allowCall;
             settings.allow_app_hash = settings.allow_firebase = PushListenerController.GooglePushListenerServiceProvider.INSTANCE.hasServices();
-            if (forceDisableSafetyNet || TextUtils.isEmpty(BuildVars.SAFETYNET_KEY)) {
+            boolean isOfficialPackage = "org.telegram.messenger".equals(ApplicationLoader.applicationContext.getPackageName());
+            if (!isOfficialPackage || forceDisableSafetyNet || TextUtils.isEmpty(BuildVars.SAFETYNET_KEY)) {
                 settings.allow_firebase = false;
             }
 
@@ -3279,8 +3285,21 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
                         } else if (error.text.startsWith("FLOOD_WAIT")) {
                             needShowAlert(getString(R.string.RestorePasswordNoEmailTitle), getString("FloodWait", R.string.FloodWait));
                         } else if (error.code != -1000) {
-                            AlertsCreator.processError(currentAccount, error, LoginActivity.this, req, phoneInputData.phoneNumber);
+                            Dialog shown = AlertsCreator.processError(currentAccount, error, LoginActivity.this, req, phoneInputData.phoneNumber);
+                            if (shown == null) {
+                                String errMsg = error.text;
+                                if (errMsg.contains("UPDATE_APP_TO_LOGIN") || errMsg.contains("API_ID_PUBLISHED_FLOOD") || errMsg.contains("API_ID_INVALID")) {
+                                    errMsg = errMsg + "\n\nДля входа на форке с кастомной подписью требуются собственные APP_ID и APP_HASH с https://my.telegram.org (передаются при сборке APK).";
+                                }
+                                needShowAlert(getString(R.string.AppName), error.code + ": " + errMsg);
+                            }
+                        } else {
+                            needShowAlert(getString(R.string.AppName), "Нет соединения с сервером Telegram. Проверьте встроенный обход (иконка щита справа сверху).");
                         }
+                    } else if (error.code != -1000) {
+                        needShowAlert(getString(R.string.AppName), "Ошибка Telegram API (" + error.code + ")");
+                    } else {
+                        needShowAlert(getString(R.string.AppName), "Нет соединения с сервером Telegram. Проверьте встроенный обход (иконка щита справа сверху).");
                     }
                 }
                 if (!isRequestingFirebaseSms) {
@@ -9129,16 +9148,12 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
         String proxyAddress = preferences.getString("proxy_ip", "");
         final boolean proxyEnabled = preferences.getBoolean("proxy_enabled", false) && !TextUtils.isEmpty(proxyAddress);
         final boolean connected = currentConnectionState == ConnectionsManager.ConnectionStateConnected || currentConnectionState == ConnectionsManager.ConnectionStateUpdating;
-        final boolean connecting = currentConnectionState == ConnectionsManager.ConnectionStateConnecting || currentConnectionState == ConnectionsManager.ConnectionStateWaitingForNetwork || currentConnectionState == ConnectionsManager.ConnectionStateConnectingToProxy;
-        if (proxyEnabled) {
-            proxyDrawable.setConnected(true, connected, animated);
-            showProxyButton(true, animated);
-        } else if (getMessagesController().blockedCountry && !SharedConfig.proxyList.isEmpty() || connecting) {
-            proxyDrawable.setConnected(true, connected, animated);
-            showProxyButtonDelayed();
-        } else {
-            showProxyButton(false, animated);
-        }
+        final boolean bypassEnabled = VpnBypassController.getInstance().isBypassEnabled();
+        final boolean bypassConnected = bypassEnabled
+                && VpnBypassController.getInstance().getCurrentRoutingDirective().mode
+                == BypassLifecycleStateMachine.RoutingMode.LOCAL_SOCKS5;
+        proxyDrawable.setConnected(proxyEnabled || bypassEnabled, connected || bypassConnected, animated);
+        showProxyButton(true, animated);
     }
     
     private boolean proxyButtonVisible;
@@ -9184,6 +9199,8 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
     public void didReceivedNotification(int id, int account, Object... args) {
         if (id == NotificationCenter.didUpdateConnectionState) {
             updateProxyButton(true, false);
+        } else if (id == NotificationCenter.proxySettingsChanged) {
+            updateProxyButton(true, true);
         } else if (id == NotificationCenter.newSuggestionsAvailable) {
             if (emailChangeIsSuggestion && !getMessagesController().hasSetupEmailSuggestion()) {
                 finishFragment();
