@@ -489,6 +489,27 @@ public class ApplicationLoader extends Application {
             public String getNetworkKey() {
                 return "net-" + ApplicationLoader.getCurrentNetworkType();
             }
+
+            @Override
+            public int getTelegramConnectionState() {
+                try {
+                    return ConnectionsManager.getInstance(UserConfig.selectedAccount).getConnectionState();
+                } catch (Throwable ignore) {
+                    return 0;
+                }
+            }
+
+            @Override
+            public void nudgeTelegramReconnect() {
+                AndroidUtilities.runOnUIThread(() -> {
+                    for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+                        try {
+                            ConnectionsManager.getInstance(a).checkConnection();
+                        } catch (Throwable ignore) {
+                        }
+                    }
+                });
+            }
         });
         ForegroundDetector detector = ForegroundDetector.getInstance();
         VpnBypassController.getInstance().onAppVisibilityChanged(detector != null && detector.isForeground(), isScreenOn);

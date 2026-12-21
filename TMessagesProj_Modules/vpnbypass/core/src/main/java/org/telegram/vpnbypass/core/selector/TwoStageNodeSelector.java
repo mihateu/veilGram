@@ -4,6 +4,7 @@ import org.telegram.vpnbypass.core.model.OutboundNode;
 import org.telegram.vpnbypass.core.util.SafeLogger;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -277,6 +278,25 @@ public final class TwoStageNodeSelector {
 
     public boolean isBlockedForTelegram(String networkKey, String nodeId, long nowMs) {
         return nodeId != null && isNodeBlocked(normalizeNetworkKey(networkKey), nodeId, nowMs);
+    }
+
+    public void markNodeBlockedForTelegram(String networkKey, String nodeId, long nowMs) {
+        if (nodeId != null && !nodeId.isEmpty()) {
+            markNodeBlocked(normalizeNetworkKey(networkKey), nodeId, nowMs);
+        }
+    }
+
+    public void unblockNodesAllNetworks(Collection<String> nodeIds) {
+        if (nodeIds == null || nodeIds.isEmpty()) {
+            return;
+        }
+        for (ConcurrentHashMap<String, Long> perNetwork : blockedForTgCache.values()) {
+            for (String nodeId : nodeIds) {
+                if (nodeId != null) {
+                    perNetwork.remove(nodeId);
+                }
+            }
+        }
     }
 
     private static boolean containsNodeId(List<OutboundNode> allNodes, OutboundNode target) {

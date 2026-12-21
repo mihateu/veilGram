@@ -517,4 +517,48 @@ public class TwoStageNodeSelectorTest {
                 Arrays.asList(stalled, healthy), "wifi:timeout", null, null, false, 1000L);
         assertEquals(healthy, outcome.selectedNode);
     }
+
+    @Test
+    public void markNodeBlockedForTelegramAndUnblockNodesAllNetworks_updatesNegativeCache() {
+        final OutboundNode n1 = makeNode("N1", "203.0.113.60", 443, true);
+        final OutboundNode n2 = makeNode("N2", "203.0.113.61", 443, true);
+        final OutboundNode n3 = makeNode("N3", "203.0.113.62", 443, true);
+
+        TwoStageNodeSelector selector = new TwoStageNodeSelector(
+                new TcpRttProber() {
+                    @Override
+                    public long measureRttMs(OutboundNode node, int timeoutMs) {
+                        return 10L;
+                    }
+                },
+                new MultiCandidateVerifier() {
+                    @Override
+                    public Map<String, TunnelCheckResult> verifyCandidates(List<OutboundNode> topCandidates, int timeoutMs) {
+                        Map<String, TunnelCheckResult> map = new HashMap<>();
+                        for (OutboundNode n : topCandidates) {
+                            map.put(n.getId(), new TunnelCheckResult(50L, true));
+                        }
+                        return map;
+                    }
+                }
+        );
+
+        long t0 = 10_000L;
+        selector.markNodeBlockedForTelegram("wifi:a", n1.getId(), t0);
+        selector.markNodeBlockedForTelegram("cell:b", n1.getId(), t0);
+        selector.markNodeBlockedForTelegram("wifi:a", n2.getId(), t0);
+        selector.markNodeBlockedForTelegram("wifi:a", "", t0);
+        selector.markNodeBlockedForTelegram("wifi:a", null, t0);
+
+        assertTrue(selector.isBlockedForTelegram("wifi:a", n1.getId(), t0 + 1000L));
+        assertTrue(selector.isBlockedForTelegram("cell:b", n1.getId(), t0 + 1000L));
+        assertTrue(selector.isBlockedForTelegram("wifi:a", n2.getId(), t0 + 1000L));
+        assertFalse(selector.isBlockedForTelegram("wifi:a", n3.getId(), t0 + 1000L));
+
+        selector.unblockNodesAllNetworks(Collections.singletonList(n1.getId()));
+
+        assertFalse(selector.isBlockedForTelegram("wifi:a", n1.getId(), t0 + 1000L));
+        assertFalse(selector.isBlockedForTelegram("cell:b", n1.getId(), t0 + 1000L));
+        assertTrue(selector.isBlockedForTelegram("wifi:a", n2.getId(), t0 + 1000L));
+    }
 }

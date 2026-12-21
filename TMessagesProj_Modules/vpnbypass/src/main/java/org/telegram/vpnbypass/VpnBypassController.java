@@ -8,6 +8,7 @@ import org.telegram.vpnbypass.core.crypto.ActivationCredential;
 import org.telegram.vpnbypass.core.crypto.ManifestSecurityException;
 import org.telegram.vpnbypass.core.crypto.SignedManifestVerifier;
 import org.telegram.vpnbypass.core.lifecycle.BypassLifecycleStateMachine;
+import org.telegram.vpnbypass.core.lifecycle.TunnelResiliencePolicy;
 import org.telegram.vpnbypass.core.model.OutboundNode;
 import org.telegram.vpnbypass.core.net.CensorshipResistantFetcher;
 import org.telegram.vpnbypass.core.parser.OutboundNodeValidator;
@@ -38,6 +39,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -74,6 +76,13 @@ public final class VpnBypassController {
         boolean isNetworkOnline();
 
         String getNetworkKey();
+
+        default int getTelegramConnectionState() {
+            return 0;
+        }
+
+        default void nudgeTelegramReconnect() {
+        }
     }
 
     public static final class UiSnapshot {
@@ -138,6 +147,7 @@ public final class VpnBypassController {
     private final AtomicInteger webViewRefCount = new AtomicInteger(0);
     private final AtomicLong generation = new AtomicLong(0L);
     private final AtomicInteger inFlightJobs = new AtomicInteger(0);
+    private final AtomicBoolean maintenanceInFlight = new AtomicBoolean(false);
 
     private volatile Context appContext;
     private volatile PlatformCallbacks callbacks;
@@ -151,6 +161,15 @@ public final class VpnBypassController {
     private volatile Future<?> activeConnectFuture;
     private volatile ScheduledFuture<?> idleSleepFuture;
     private volatile ScheduledFuture<?> networkChangeFuture;
+    private volatile ScheduledFuture<?> autoRefreshFuture;
+    private volatile ScheduledFuture<?> watchdogFuture;
+    private volatile ScheduledFuture<?> errorRecoveryFuture;
+    private volatile long lastAutoRefreshAttemptMs = 0L;
+    private volatile long lastEmergencyRefetchMs = 0L;
+    private volatile long lastWatchdogFailoverMs = 0L;
+    private volatile int consecutiveWatchdogChecks = 0;
+    private volatile int consecutiveErrorRecoveryAttempts = 0;
+    private volatile boolean pendingReselectAfterCall = false;
 
     private final TwoStageNodeSelector nodeSelector;
 
@@ -224,6 +243,9 @@ public final class VpnBypassController {
 
             if (!enabled) {
                 cancelTimersLocked();
+                pendingReselectAfterCall = false;
+                consecutiveWatchdogChecks = 0;
+                consecutiveErrorRecoveryAttempts = 0;
                 stopXrayAndClearSessionLocked(false);
                 applyCurrentRoutingLocked();
                 updateNotificationsKeepaliveLocked();
@@ -296,6 +318,9 @@ public final class VpnBypassController {
             nodeSelector.clearNegativeCache();
             stateMachine.onEnableChanged(false, System.currentTimeMillis());
             cancelTimersLocked();
+            pendingReselectAfterCall = false;
+            consecutiveWatchdogChecks = 0;
+            consecutiveErrorRecoveryAttempts = 0;
             stopXrayAndClearSessionLocked(false);
             applyCurrentRoutingLocked();
             updateNotificationsKeepaliveLocked();
@@ -377,6 +402,15 @@ public final class VpnBypassController {
             }
             updateNotificationsKeepaliveLocked();
             scheduleIdleSleepIfNeededLocked();
+            if (stateMachine.shouldRunXrayCore() && activeSessionCredentials != null) {
+                scheduleAutoRefreshIfNeededLocked();
+                if (TunnelResiliencePolicy.isTelegramStateDegraded(getTelegramConnectionStateSafe())) {
+                    scheduleWatchdogIfNeededLocked(false);
+                }
+            }
+            if (stateMachine.shouldAttemptErrorRecovery()) {
+                scheduleErrorRecoveryIfNeededLocked();
+            }
             if (needsWarmup) {
                 scheduleConnectAsync(false);
             }
@@ -443,6 +477,12 @@ public final class VpnBypassController {
             }
             stateMachine.onCallCountChanged(count, nowMs);
             scheduleIdleSleepIfNeededLocked();
+            if (count == 0 && pendingReselectAfterCall) {
+                pendingReselectAfterCall = false;
+                if (stateMachine.shouldRunXrayCore()) {
+                    triggerSeamlessReselectLocked();
+                }
+            }
         }
     }
 
@@ -481,11 +521,29 @@ public final class VpnBypassController {
             }
             updateNotificationsKeepaliveLocked();
             scheduleIdleSleepIfNeededLocked();
+            if (stateMachine.shouldAttemptErrorRecovery()) {
+                scheduleErrorRecoveryIfNeededLocked();
+            }
             if (needsWarmup) {
                 scheduleConnectAsync(false);
             }
         }
         notifyUiChanged();
+    }
+
+    public void onTelegramConnectionStateChanged(int telegramConnectionState) {
+        synchronized (stateLock) {
+            if (!initialized || !stateMachine.isEnabled()) {
+                return;
+            }
+            if (TunnelResiliencePolicy.isTelegramStateHealthy(telegramConnectionState)
+                    || telegramConnectionState == TunnelResiliencePolicy.TG_STATE_WAITING_FOR_NETWORK) {
+                consecutiveWatchdogChecks = 0;
+                cancelWatchdogTimerLocked();
+            } else if (TunnelResiliencePolicy.isTelegramStateDegraded(telegramConnectionState)) {
+                scheduleWatchdogIfNeededLocked(false);
+            }
+        }
     }
 
     public void ensureReadyForPush(long timeoutMs) {
@@ -606,7 +664,7 @@ public final class VpnBypassController {
             notifyUiChanged();
             try {
                 if (generation.get() == expectedGen && !Thread.currentThread().isInterrupted()) {
-                    refreshSubscriptionInternal(expectedGen);
+                    refreshSubscriptionInternal(expectedGen, false);
                 }
             } finally {
                 inFlightJobs.decrementAndGet();
@@ -663,11 +721,13 @@ public final class VpnBypassController {
                 }
             }
 
+            boolean refreshedThisRun = false;
             long nowSec = System.currentTimeMillis() / 1000L;
             boolean stale = dataSnapshot.lastManifestRefreshEpochSec <= 0L
                     || (nowSec - dataSnapshot.lastManifestRefreshEpochSec) >= Math.max(300, dataSnapshot.refreshIntervalSec);
             if (forceRefresh || dataSnapshot.cachedNodes.isEmpty() || stale) {
-                refreshSubscriptionInternal(expectedGen);
+                refreshedThisRun = true;
+                refreshSubscriptionInternal(expectedGen, false);
                 synchronized (stateLock) {
                     if (generation.get() != expectedGen || !stateMachine.shouldRunXrayCore()) {
                         return;
@@ -686,6 +746,7 @@ public final class VpnBypassController {
                         stopXrayAndClearSessionLocked(true);
                         applyCurrentRoutingLocked();
                         updateNotificationsKeepaliveLocked();
+                        scheduleErrorRecoveryIfNeededLocked();
                     }
                 }
                 signalReadyWaiters();
@@ -707,6 +768,33 @@ public final class VpnBypassController {
                     System.currentTimeMillis()
             );
 
+            if (outcome.selectedNode == null
+                    && TunnelResiliencePolicy.shouldRefetchOnAllNodesFailed(
+                            refreshedThisRun,
+                            dataSnapshot.lastManifestRefreshEpochSec,
+                            lastEmergencyRefetchMs,
+                            System.currentTimeMillis())) {
+                lastEmergencyRefetchMs = System.currentTimeMillis();
+                refreshSubscriptionInternal(expectedGen, false);
+                synchronized (stateLock) {
+                    if (generation.get() != expectedGen || !stateMachine.shouldRunXrayCore()) {
+                        return;
+                    }
+                    dataSnapshot = vaultData.copy();
+                }
+                if (!dataSnapshot.cachedNodes.isEmpty()) {
+                    nodeSelector.clearNegativeCacheForNetwork(safeNetworkKey());
+                    outcome = nodeSelector.selectBestNode(
+                            dataSnapshot.cachedNodes,
+                            safeNetworkKey(),
+                            null,
+                            null,
+                            activeCalls.get() > 0,
+                            System.currentTimeMillis()
+                    );
+                }
+            }
+
             if (outcome.selectedNode == null) {
                 synchronized (stateLock) {
                     if (generation.get() == expectedGen) {
@@ -715,6 +803,7 @@ public final class VpnBypassController {
                         stopXrayAndClearSessionLocked(true);
                         applyCurrentRoutingLocked();
                         updateNotificationsKeepaliveLocked();
+                        scheduleErrorRecoveryIfNeededLocked();
                     }
                 }
                 signalReadyWaiters();
@@ -728,14 +817,20 @@ public final class VpnBypassController {
             OutboundNode currentActive = stateMachine.getActiveNode();
             if (!forceReselect
                     && currentActive != null
-                    && currentActive.getId().equals(outcome.selectedNode.getId())
+                    && TunnelResiliencePolicy.isSameEffectiveNodeConfig(currentActive, outcome.selectedNode)
                     && activeSessionCredentials != null) {
                 synchronized (stateLock) {
                     if (generation.get() == expectedGen && stateMachine.shouldRunXrayCore()) {
                         stateMachine.onTunnelReady(activeSessionCredentials, outcome.selectedNode, outcome.mtprotoRttMs);
                         lastError = "";
+                        cancelErrorRecoveryTimerLocked();
+                        consecutiveErrorRecoveryAttempts = 0;
                         applyCurrentRoutingLocked();
                         updateNotificationsKeepaliveLocked();
+                        scheduleAutoRefreshIfNeededLocked();
+                        if (TunnelResiliencePolicy.isTelegramStateDegraded(getTelegramConnectionStateSafe())) {
+                            scheduleWatchdogIfNeededLocked(false);
+                        }
                     }
                 }
                 signalReadyWaiters();
@@ -752,6 +847,7 @@ public final class VpnBypassController {
                     stopXrayAndClearSessionLocked(true);
                     applyCurrentRoutingLocked();
                     updateNotificationsKeepaliveLocked();
+                    scheduleErrorRecoveryIfNeededLocked();
                 }
             }
             signalReadyWaiters();
@@ -781,6 +877,8 @@ public final class VpnBypassController {
             activeSessionCredentials = creds;
             httpInboundActive = enableHttp;
             lastError = "";
+            cancelErrorRecoveryTimerLocked();
+            consecutiveErrorRecoveryAttempts = 0;
             stateMachine.onTunnelReady(creds, node, mtprotoRttMs);
             if (persistSelectedNode) {
                 vaultData.selectedNodeId = node.getId();
@@ -792,6 +890,10 @@ public final class VpnBypassController {
             }
             updateNotificationsKeepaliveLocked();
             scheduleIdleSleepIfNeededLocked();
+            scheduleAutoRefreshIfNeededLocked();
+            if (TunnelResiliencePolicy.isTelegramStateDegraded(getTelegramConnectionStateSafe())) {
+                scheduleWatchdogIfNeededLocked(false);
+            }
         }
         signalReadyWaiters();
         notifyUiChanged();
@@ -808,16 +910,16 @@ public final class VpnBypassController {
         return null;
     }
 
-    private void refreshSubscriptionInternal(long expectedGen) {
+    private boolean refreshSubscriptionInternal(long expectedGen, boolean silentOnTransientError) {
         AndroidKeystoreVault.VaultData dataSnapshot;
         synchronized (stateLock) {
             if (generation.get() != expectedGen) {
-                return;
+                return false;
             }
             dataSnapshot = vaultData.copy();
         }
         if (!dataSnapshot.hasCredential()) {
-            return;
+            return false;
         }
 
         List<String> mirrors = mergeUrls(
@@ -845,12 +947,12 @@ public final class VpnBypassController {
 
                 if (slot.getStatus() == SignedManifestVerifier.SlotStatus.REVOKED) {
                     handleSubscriptionRevoked(expectedGen);
-                    return;
+                    return false;
                 }
                 if (slot.getStatus() == SignedManifestVerifier.SlotStatus.ACTIVE) {
                     synchronized (stateLock) {
                         if (generation.get() != expectedGen) {
-                            return;
+                            return false;
                         }
                         vaultData.lastSeenManifestVersion = slot.getVersion();
                         vaultData.lastManifestRefreshEpochSec = System.currentTimeMillis() / 1000L;
@@ -868,24 +970,27 @@ public final class VpnBypassController {
             } catch (ManifestSecurityException e) {
                 manifestSignatureRejected = true;
                 SafeLogger.error(TAG, "Manifest verification failed", e);
-                lastError = "Подпись манифеста отклонена";
+                if (!silentOnTransientError || activeSessionCredentials == null) {
+                    lastError = "Подпись манифеста отклонена";
+                }
             } catch (IOException | RuntimeException e) {
                 SafeLogger.warn(TAG, "Manifest fetch failed, trying cached subscription URLs");
             }
         }
 
         if (manifestSignatureRejected && dataSnapshot.activeSubUrls.isEmpty()) {
-            return;
+            return false;
         }
 
         List<String> subUrls = !dataSnapshot.activeSubUrls.isEmpty()
                 ? dataSnapshot.activeSubUrls
                 : dataSnapshot.initialSubUrls;
         if (subUrls.isEmpty()) {
-            if (lastError == null || lastError.isEmpty()) {
+            if ((!silentOnTransientError || activeSessionCredentials == null)
+                    && (lastError == null || lastError.isEmpty())) {
                 lastError = "В подписке отсутствуют URL серверов";
             }
-            return;
+            return false;
         }
 
         List<ClientFetchProfile> profiles = buildClientFetchProfiles(dataSnapshot.clientSecret, appContext);
@@ -894,7 +999,7 @@ public final class VpnBypassController {
 
         for (ClientFetchProfile profile : profiles) {
             if (generation.get() != expectedGen || Thread.currentThread().isInterrupted()) {
-                return;
+                return false;
             }
             try {
                 byte[] subBytes = fetcher.fetchBytes(
@@ -913,16 +1018,20 @@ public final class VpnBypassController {
                     }
                 }
                 if (!validated.isEmpty()) {
+                    List<OutboundNode> previousNodes;
                     synchronized (stateLock) {
                         if (generation.get() != expectedGen) {
-                            return;
+                            return false;
                         }
+                        previousNodes = vaultData.cachedNodes;
                         vaultData.cachedNodes = validated;
                         vaultData.lastManifestRefreshEpochSec = System.currentTimeMillis() / 1000L;
                         saveVaultQuietlyLocked();
                         lastError = "";
                     }
-                    return;
+                    nodeSelector.unblockNodesAllNetworks(
+                            TunnelResiliencePolicy.findAddedOrModifiedNodeIds(previousNodes, validated));
+                    return true;
                 }
                 anyHttpSuccessWithEmptyNodes = true;
                 SafeLogger.warn(TAG, "Profile " + profile.userAgent + " returned 0 valid nodes; trying next profile");
@@ -934,14 +1043,17 @@ public final class VpnBypassController {
             }
         }
 
-        if (anyHttpSuccessWithEmptyNodes) {
-            lastError = "Подписка загружена, но серверы не распознаны";
-        } else {
-            String detail = extractHttpFailureDetail(lastFetchError);
-            lastError = detail.isEmpty()
-                    ? "Не удалось загрузить подписку (HTTP/таймаут)"
-                    : "Не удалось загрузить подписку (" + detail + ")";
+        if (!silentOnTransientError || activeSessionCredentials == null) {
+            if (anyHttpSuccessWithEmptyNodes) {
+                lastError = "Подписка загружена, но серверы не распознаны";
+            } else {
+                String detail = extractHttpFailureDetail(lastFetchError);
+                lastError = detail.isEmpty()
+                        ? "Не удалось загрузить подписку (HTTP/таймаут)"
+                        : "Не удалось загрузить подписку (" + detail + ")";
+            }
         }
+        return false;
     }
 
     private void handleSubscriptionRevoked(long expectedGen) {
@@ -958,6 +1070,9 @@ public final class VpnBypassController {
             vaultData = new AndroidKeystoreVault.VaultData();
             nodeSelector.clearNegativeCache();
             cancelTimersLocked();
+            pendingReselectAfterCall = false;
+            consecutiveWatchdogChecks = 0;
+            consecutiveErrorRecoveryAttempts = 0;
             stopXrayAndClearSessionLocked(false);
             lastError = "Подписка отозвана оператором";
             applyCurrentRoutingLocked();
@@ -1180,6 +1295,9 @@ public final class VpnBypassController {
     private void cancelTimersLocked() {
         cancelIdleSleepTimerLocked();
         cancelNetworkChangeTimerLocked();
+        cancelAutoRefreshTimerLocked();
+        cancelWatchdogTimerLocked();
+        cancelErrorRecoveryTimerLocked();
     }
 
     private void cancelIdleSleepTimerLocked() {
@@ -1198,6 +1316,241 @@ public final class VpnBypassController {
         }
     }
 
+    private void cancelAutoRefreshTimerLocked() {
+        ScheduledFuture<?> future = autoRefreshFuture;
+        if (future != null) {
+            future.cancel(false);
+            autoRefreshFuture = null;
+        }
+    }
+
+    private void cancelWatchdogTimerLocked() {
+        ScheduledFuture<?> future = watchdogFuture;
+        if (future != null) {
+            future.cancel(false);
+            watchdogFuture = null;
+        }
+    }
+
+    private void cancelErrorRecoveryTimerLocked() {
+        ScheduledFuture<?> future = errorRecoveryFuture;
+        if (future != null) {
+            future.cancel(false);
+            errorRecoveryFuture = null;
+        }
+    }
+
+    private void scheduleAutoRefreshIfNeededLocked() {
+        cancelAutoRefreshTimerLocked();
+        if (!TunnelResiliencePolicy.shouldScheduleAutoRefresh(stateMachine.getState())
+                || !vaultData.hasCredential()) {
+            return;
+        }
+        long delayMs = TunnelResiliencePolicy.computeNextAutoRefreshDelayMs(
+                vaultData.lastManifestRefreshEpochSec,
+                vaultData.refreshIntervalSec,
+                lastAutoRefreshAttemptMs,
+                System.currentTimeMillis()
+        );
+        final long expectedGen = generation.get();
+        autoRefreshFuture = timerExecutor.schedule(
+                () -> onAutoRefreshTimerTick(expectedGen),
+                delayMs,
+                TimeUnit.MILLISECONDS
+        );
+    }
+
+    private void scheduleErrorRecoveryIfNeededLocked() {
+        cancelErrorRecoveryTimerLocked();
+        if (!stateMachine.shouldAttemptErrorRecovery()) {
+            return;
+        }
+        long delayMs = TunnelResiliencePolicy.computeErrorRecoveryDelayMs(consecutiveErrorRecoveryAttempts);
+        final long expectedGen = generation.get();
+        errorRecoveryFuture = timerExecutor.schedule(
+                () -> onErrorRecoveryTick(expectedGen),
+                delayMs,
+                TimeUnit.MILLISECONDS
+        );
+    }
+
+    private void scheduleWatchdogIfNeededLocked(boolean replace) {
+        if (!replace && watchdogFuture != null && !watchdogFuture.isDone()) {
+            return;
+        }
+        cancelWatchdogTimerLocked();
+        if (!TunnelResiliencePolicy.shouldScheduleAutoRefresh(stateMachine.getState())
+                || activeSessionCredentials == null
+                || !isNetworkOnlineSafe()) {
+            return;
+        }
+        long delayMs = TunnelResiliencePolicy.computeWatchdogDelayMs(consecutiveWatchdogChecks);
+        final long expectedGen = generation.get();
+        watchdogFuture = timerExecutor.schedule(
+                () -> onWatchdogTimerTick(expectedGen),
+                delayMs,
+                TimeUnit.MILLISECONDS
+        );
+    }
+
+    private void triggerSeamlessReselectLocked() {
+        generation.incrementAndGet();
+        cancelActiveConnectLocked();
+        lastError = "";
+        scheduleConnectAsync(true);
+    }
+
+    private int getTelegramConnectionStateSafe() {
+        PlatformCallbacks cb = callbacks;
+        return cb != null ? cb.getTelegramConnectionState() : 0;
+    }
+
+    private boolean isNetworkOnlineSafe() {
+        PlatformCallbacks cb = callbacks;
+        return cb != null && cb.isNetworkOnline();
+    }
+
+    private void nudgeTelegramReconnectSafe() {
+        PlatformCallbacks cb = callbacks;
+        if (cb != null) {
+            cb.nudgeTelegramReconnect();
+        }
+    }
+
+    private void onAutoRefreshTimerTick(long expectedGen) {
+        synchronized (stateLock) {
+            if (!initialized
+                    || generation.get() != expectedGen
+                    || !TunnelResiliencePolicy.shouldScheduleAutoRefresh(stateMachine.getState())
+                    || !vaultData.hasCredential()) {
+                return;
+            }
+            if (inFlightJobs.get() > 0 || !maintenanceInFlight.compareAndSet(false, true)) {
+                scheduleAutoRefreshIfNeededLocked();
+                return;
+            }
+        }
+        connectExecutor.execute(() -> {
+            try {
+                lastAutoRefreshAttemptMs = System.currentTimeMillis();
+                boolean refreshed = refreshSubscriptionInternal(expectedGen, true);
+                if (refreshed) {
+                    lastAutoRefreshAttemptMs = 0L;
+                }
+                synchronized (stateLock) {
+                    if (!initialized
+                            || generation.get() != expectedGen
+                            || !stateMachine.isEnabled()
+                            || !stateMachine.shouldRunXrayCore()) {
+                        return;
+                    }
+                    scheduleAutoRefreshIfNeededLocked();
+                    if (refreshed) {
+                        OutboundNode active = stateMachine.getActiveNode();
+                        if (active != null && TunnelResiliencePolicy.findMatchingWireConfig(vaultData.cachedNodes, active) == null) {
+                            if (activeCalls.get() > 0) {
+                                pendingReselectAfterCall = true;
+                            } else {
+                                triggerSeamlessReselectLocked();
+                            }
+                        }
+                    }
+                }
+            } finally {
+                maintenanceInFlight.set(false);
+            }
+        });
+    }
+
+    private void onErrorRecoveryTick(long expectedGen) {
+        synchronized (stateLock) {
+            if (!initialized
+                    || generation.get() != expectedGen
+                    || !stateMachine.shouldAttemptErrorRecovery()) {
+                return;
+            }
+            consecutiveErrorRecoveryAttempts++;
+            stateMachine.onRetryRequested(System.currentTimeMillis());
+            applyCurrentRoutingLocked();
+            scheduleConnectAsync(false);
+        }
+        notifyUiChanged();
+    }
+
+    private void onWatchdogTimerTick(long expectedGen) {
+        final SessionCredentials creds;
+        final OutboundNode suspectNode;
+        synchronized (stateLock) {
+            if (!initialized
+                    || generation.get() != expectedGen
+                    || !TunnelResiliencePolicy.shouldScheduleAutoRefresh(stateMachine.getState())
+                    || activeSessionCredentials == null) {
+                return;
+            }
+            int tgState = getTelegramConnectionStateSafe();
+            if (TunnelResiliencePolicy.isTelegramStateHealthy(tgState)
+                    || !TunnelResiliencePolicy.isTelegramStateDegraded(tgState)) {
+                consecutiveWatchdogChecks = 0;
+                return;
+            }
+            if (!isNetworkOnlineSafe()
+                    || activeCalls.get() > 0
+                    || inFlightJobs.get() > 0
+                    || !maintenanceInFlight.compareAndSet(false, true)) {
+                if (isNetworkOnlineSafe()) {
+                    scheduleWatchdogIfNeededLocked(true);
+                }
+                return;
+            }
+            creds = activeSessionCredentials;
+            suspectNode = stateMachine.getActiveNode();
+        }
+        connectExecutor.execute(() -> {
+            try {
+                long rtt = LibXrayBridge.verifyTelegramMtprotoViaSocks5(
+                        creds.getSocksPort(),
+                        creds.getUsername(),
+                        creds.getPassword(),
+                        TunnelResiliencePolicy.WATCHDOG_MTPROTO_PROBE_TIMEOUT_MS
+                );
+                synchronized (stateLock) {
+                    if (!initialized
+                            || generation.get() != expectedGen
+                            || activeSessionCredentials != creds
+                            || !TunnelResiliencePolicy.shouldScheduleAutoRefresh(stateMachine.getState())
+                            || !TunnelResiliencePolicy.isTelegramStateDegraded(getTelegramConnectionStateSafe())) {
+                        return;
+                    }
+                    if (rtt > 0L) {
+                        consecutiveWatchdogChecks++;
+                        nudgeTelegramReconnectSafe();
+                        scheduleWatchdogIfNeededLocked(true);
+                    } else {
+                        long nowMs = System.currentTimeMillis();
+                        if (TunnelResiliencePolicy.canTriggerWatchdogFailover(
+                                stateMachine.getState(),
+                                isNetworkOnlineSafe(),
+                                activeCalls.get(),
+                                lastWatchdogFailoverMs,
+                                nowMs)) {
+                            if (suspectNode != null) {
+                                nodeSelector.markNodeBlockedForTelegram(safeNetworkKey(), suspectNode.getId(), nowMs);
+                            }
+                            lastWatchdogFailoverMs = nowMs;
+                            consecutiveWatchdogChecks = 0;
+                            triggerSeamlessReselectLocked();
+                        } else {
+                            consecutiveWatchdogChecks++;
+                            scheduleWatchdogIfNeededLocked(true);
+                        }
+                    }
+                }
+            } finally {
+                maintenanceInFlight.set(false);
+            }
+        });
+    }
+
     private void onIdleSleepCheckTick() {
         synchronized (stateLock) {
             if (!initialized || !stateMachine.isEnabled()) {
@@ -1211,12 +1564,15 @@ public final class VpnBypassController {
                 return;
             }
             if (after == BypassLifecycleStateMachine.State.SLEEPING_CLOUD_PUSH) {
+                cancelAutoRefreshTimerLocked();
+                cancelWatchdogTimerLocked();
                 stopXrayAndClearSessionLocked(true);
                 LibXrayBridge.freeMemory();
                 applyCurrentRoutingLocked();
                 updateNotificationsKeepaliveLocked();
             } else if (after == BypassLifecycleStateMachine.State.ACTIVE_KEEPALIVE) {
                 updateNotificationsKeepaliveLocked();
+                scheduleAutoRefreshIfNeededLocked();
             }
         }
         notifyUiChanged();

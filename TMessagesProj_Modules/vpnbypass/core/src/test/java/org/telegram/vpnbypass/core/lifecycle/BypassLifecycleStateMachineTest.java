@@ -295,4 +295,47 @@ public class BypassLifecycleStateMachineTest {
         assertTrue(sm.shouldRunNotificationsService());
         assertEquals(10810, sm.getRoutingDirective().socksPort);
     }
+
+    @Test
+    public void errorNoTelegramNodes_recoversOnWakeFromIdlePushOrShouldAttemptErrorRecovery() {
+        BypassLifecycleStateMachine sm = new BypassLifecycleStateMachine();
+        assertFalse(sm.shouldAttemptErrorRecovery());
+
+        sm.onEnableChanged(true, 1000L);
+        sm.onPushStatusUpdated(true, "FCM_OK", 1000L);
+        sm.onAppVisibilityChanged(false, false, 1000L);
+        sm.onAllNodesFailedTelegramCheck();
+        assertEquals(State.ERROR_NO_TELEGRAM_NODES, sm.getState());
+
+        // Idle + healthy push: should NOT auto-poll error recovery
+        assertFalse(sm.shouldAttemptErrorRecovery());
+
+        // Idle + failed push: SHOULD allow error recovery
+        sm.onPushStatusUpdated(false, "__FIREBASE_FAILED__", 1500L);
+        assertTrue(sm.shouldAttemptErrorRecovery());
+        sm.onPushStatusUpdated(true, "FCM_OK", 1600L);
+        assertFalse(sm.shouldAttemptErrorRecovery());
+
+        // Waking from idle to foreground transitions ERROR_NO_TELEGRAM_NODES -> WARMING_UP
+        sm.onAppVisibilityChanged(true, true, 2000L);
+        assertEquals(State.WARMING_UP, sm.getState());
+        assertTrue(sm.shouldRunXrayCore());
+        assertFalse(sm.shouldAttemptErrorRecovery());
+
+        // Foreground error allows periodic recovery; push wakeup while idle also recovers
+        sm.onAllNodesFailedTelegramCheck();
+        assertEquals(State.ERROR_NO_TELEGRAM_NODES, sm.getState());
+        assertTrue(sm.shouldAttemptErrorRecovery());
+
+        // Already foregrounded transfer change should not spuriously reset without idle->active transition
+        sm.onActiveTransfersChanged(1, 2500L);
+        assertEquals(State.ERROR_NO_TELEGRAM_NODES, sm.getState());
+        sm.onActiveTransfersChanged(0, 2600L);
+        sm.onAppVisibilityChanged(false, false, 3000L);
+        assertFalse(sm.shouldAttemptErrorRecovery());
+
+        sm.onPushWakeupReceived(4000L);
+        assertEquals(State.WARMING_UP, sm.getState());
+        assertTrue(sm.shouldRunXrayCore());
+    }
 }

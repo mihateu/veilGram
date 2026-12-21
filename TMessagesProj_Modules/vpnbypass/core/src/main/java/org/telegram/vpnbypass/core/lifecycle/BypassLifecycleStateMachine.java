@@ -140,6 +140,10 @@ public final class BypassLifecycleStateMachine {
         return enabled && state == State.ACTIVE_KEEPALIVE;
     }
 
+    public synchronized boolean shouldAttemptErrorRecovery() {
+        return enabled && state == State.ERROR_NO_TELEGRAM_NODES && (!isIdle() || !isEffectivePushHealthy());
+    }
+
     public synchronized boolean consumeVaultWipeRequested() {
         boolean requested = vaultWipeRequested;
         vaultWipeRequested = false;
@@ -237,19 +241,22 @@ public final class BypassLifecycleStateMachine {
     }
 
     public synchronized void onAppVisibilityChanged(boolean foreground, boolean screenOn, long nowMs) {
+        boolean wasIdle = isIdle();
         this.foreground = foreground;
         this.screenOn = screenOn;
-        handleActivityOrIdleChange(nowMs);
+        handleActivityOrIdleChange(wasIdle, nowMs);
     }
 
     public synchronized void onCallCountChanged(int activeCalls, long nowMs) {
+        boolean wasIdle = isIdle();
         this.activeCalls = Math.max(0, activeCalls);
-        handleActivityOrIdleChange(nowMs);
+        handleActivityOrIdleChange(wasIdle, nowMs);
     }
 
     public synchronized void onActiveTransfersChanged(int activeTransfers, long nowMs) {
+        boolean wasIdle = isIdle();
         this.activeTransfers = Math.max(0, activeTransfers);
-        handleActivityOrIdleChange(nowMs);
+        handleActivityOrIdleChange(wasIdle, nowMs);
     }
 
     public synchronized void onPushStatusUpdated(boolean cloudPushHealthy, String rawPushStatus, long nowMs) {
@@ -302,7 +309,7 @@ public final class BypassLifecycleStateMachine {
         if (!enabled) {
             return;
         }
-        if (state == State.SLEEPING_CLOUD_PUSH) {
+        if (state == State.SLEEPING_CLOUD_PUSH || state == State.ERROR_NO_TELEGRAM_NODES) {
             clearSessionData();
             state = State.WARMING_UP;
             idleSinceMs = isIdle() ? nowMs : -1L;
@@ -310,7 +317,7 @@ public final class BypassLifecycleStateMachine {
         }
     }
 
-    private void handleActivityOrIdleChange(long nowMs) {
+    private void handleActivityOrIdleChange(boolean wasIdle, long nowMs) {
         if (!isIdle()) {
             idleSinceMs = -1L;
             sleepDeadlineMs = -1L;
@@ -320,6 +327,9 @@ public final class BypassLifecycleStateMachine {
                     state = State.WARMING_UP;
                 } else if (state == State.ACTIVE_KEEPALIVE) {
                     state = State.ACTIVE_TUNNEL;
+                } else if (wasIdle && state == State.ERROR_NO_TELEGRAM_NODES) {
+                    clearSessionData();
+                    state = State.WARMING_UP;
                 }
             }
         } else {
