@@ -2,125 +2,127 @@
 
 # veilGram
 
-**veilGram** — неофициальный клиент Android для сети Telegram на базе [`DrKLO/Telegram`](https://github.com/DrKLO/Telegram) (`13.4.6`) со встроенным обходом блокировок на ядре `Xray-core` без использования системного `VpnService`.
+🌐 **English:** README.md · **Русский:** [README_RU.md](README_RU.md)
 
-Вы просто вставляете ссылку на вашу обычную VPN-подписку прямо в приложение — и Telegram (чаты, медиа, голосовые/видеозвонки и Mini Apps) работает независимо от системного VPN, не затрагивая трафик других приложений на устройстве.
+**veilGram** is an unofficial Android client for Telegram based on [`DrKLO/Telegram`](https://github.com/DrKLO/Telegram) (`13.4.6`) with built-in censorship bypass powered by `Xray-core`—without using Android's system `VpnService`.
 
-`Пакет: io.github.mihateu.veilgram` · `База: DrKLO/Telegram 13.4.6` · `Ядро: Xray-core` · `Android 6.0+` · `GMS + Huawei HMS` · `Без VpnService`
+Simply paste your regular VPN subscription link directly into the app, and Telegram (chats, media, voice/video calls, and Mini Apps) works independently of any system VPN without affecting traffic from other apps on your device.
 
----
-
-## Содержание
-
-- [Ключевые возможности](#ключевые-возможности)
-- [Быстрый старт (подключение подписки)](#быстрый-старт-подключение-подписки)
-- [Сборка собственного APK](#сборка-собственного-apk)
-- [Удалённое управление подписками (для операторов)](#удалённое-управление-подписками-для-операторов)
-- [Безопасность и приватность](#безопасность-и-приватность)
-- [Разработка, тесты и обновление upstream](#разработка-тесты-и-обновление-upstream)
-- [Лицензия и требования Telegram API](#лицензия-и-требования-telegram-api)
+`Package: io.github.mihateu.veilgram` · `Base: DrKLO/Telegram 13.4.6` · `Core: Xray-core` · `Android 6.0+` · `GMS + Huawei HMS` · `No VpnService`
 
 ---
 
-## Ключевые возможности
+## Table of Contents
 
-- **Изолированная работа без `VpnService`:** туннелируется только трафик самого приложения Telegram (MTProto, медиа, звонки и встроенный WebView / Mini Apps). Системный VPN Android не создаётся — другие приложения работают напрямую или через ваш основной VPN без конфликтов.
-- **Широкая поддержка протоколов и форматов подписок:**
-  - Протоколы: `VLESS` (`TCP`/Vision, `gRPC`, `WebSocket`, `XHTTP`, `TLS`, `REALITY`), `Hysteria2` (`udpHop`, `salamander`), `Trojan`, `VMess`, `Shadowsocks`, `WireGuard`.
-  - Форматы: списки URI, Base64 (включая нестандартный/недополненный Base64), Clash / Mihomo YAML, Sing-box JSON, Xray JSON.
-- **Умный автовыбор сервера:** при обновлении подписки клиент сначала замеряет пинг до серверов, а затем выполняет реальную MTProto-проверку связи с дата-центрами Telegram — узлы, которые заблокированы со стороны Telegram, автоматически отсеиваются.
-- **Устойчивость к сбоям и ротации серверов:**
-  - Фоновое автообновление подписки (по умолчанию раз в 6 часов) и автоматическая перекачка при отказе всех закэшированных узлов.
-  - Встроенный watchdog следит за доступностью MTProto и при обрыве бесшовно переключается на резервный сервер, стараясь не разрывать активные звонки.
-- **Звонки и Mini Apps через прокси:** 1-на-1 и групповые VoIP-звонки идут через локальный SOCKS5-туннель с поддержкой `UDP ASSOCIATE` (прямой P2P при активном обходе отключается), а встроенный WebView и Mini Apps работают через локальный аутентифицированный HTTP-прокси.
-- **Автономность и Push-уведомления (единый GMS + HMS APK):**
-  - Один универсальный APK для устройств с Google Play Services (FCM) и Huawei (HMS Push Kit).
-  - Когда облачные пуши работают, в режиме сна туннель отключается (нулевой фоновый расход батареи) и просыпается по входящему push-событию.
-  - Если облачные пуши недоступны (например, на сборке со своей подписью без собственного Firebase/AGC проекта), клиент автоматически включает лёгкий фоновый keepalive для доставки уведомлений.
-- **Удалённое управление подписками без backend-сервера:** при необходимости оператор может публиковать статический `manifest.json`, подписанный офлайн-ключом `Ed25519`, со слотами пользователей, зашифрованными индивидуальными ключами `AES-256-GCM`. Это позволяет менять заблокированный домен панели или отзывать доступ без пересборки APK.
+- [Key Features](#key-features)
+- [Quick Start (Connect a Subscription)](#quick-start-connect-a-subscription)
+- [Building Your Own APK](#building-your-own-apk)
+- [Remote Subscription Management (For Operators)](#remote-subscription-management-for-operators)
+- [Security and Privacy](#security-and-privacy)
+- [Development, Testing, and Upstream Sync](#development-testing-and-upstream-sync)
+- [License and Telegram API Requirements](#license-and-telegram-api-requirements)
 
 ---
 
-## Быстрый старт (подключение подписки)
+## Key Features
 
-Подключить подписку можно как до авторизации, так и внутри уже настроенного приложения:
-
-1. **На экране входа:** нажмите на **иконку щита** в правом верхнем углу экрана.
-2. **В авторизованном приложении:** откройте **Настройки → Данные и память → Настройки прокси → Обход блокировок (VPN-подписка)**.
-3. Вставьте ссылку подписки и включите обход:
-   - обычную ссылку `https://...` (совместимо с панелями **3x-ui**, **Marzban**, **Remnawave**, **PasarGuard**, **Hiddify**, **V2Board**);
-   - или персональный ключ-приглашение формата `tgvpn://v1/...`.
+- **Isolated operation without `VpnService`:** Only Telegram's own traffic (MTProto, media, calls, and the built-in WebView / Mini Apps) is tunneled. No Android system VPN is created—other apps continue running directly or through your primary VPN without conflicts.
+- **Broad protocol and subscription format support:**
+  - Protocols: `VLESS` (`TCP`/Vision, `gRPC`, `WebSocket`, `XHTTP`, `TLS`, `REALITY`), `Hysteria2` (`udpHop`, `salamander`), `Trojan`, `VMess`, `Shadowsocks`, `WireGuard`.
+  - Formats: URI lists, Base64 (including non-standard/unpadded Base64), Clash / Mihomo YAML, Sing-box JSON, Xray JSON.
+- **Smart automatic server selection:** When refreshing a subscription, the client first measures latency to each server and then performs an actual MTProto connectivity check against Telegram data centers—nodes blocked on Telegram's side are automatically filtered out.
+- **Resilience to failures and server rotation:**
+  - Background subscription auto-refresh (every 6 hours by default) and automatic re-fetch if all cached nodes fail.
+  - A built-in watchdog monitors MTProto reachability and seamlessly fails over to a backup server on drops while avoiding interrupting active calls.
+- **Calls and Mini Apps over proxy:** 1-on-1 and group VoIP calls route through a local SOCKS5 tunnel with `UDP ASSOCIATE` support (direct P2P is disabled while bypass is active), and the built-in WebView and Mini Apps route through a local authenticated HTTP proxy.
+- **Battery efficiency and Push Notifications (unified GMS + HMS APK):**
+  - One universal APK for both Google Play Services (FCM) and Huawei (HMS Push Kit) devices.
+  - When cloud push works, the tunnel shuts down while sleeping (zero background battery drain) and wakes up on incoming push events.
+  - If cloud push is unavailable (for example, on a custom-signed build without its own Firebase/AGC project), the client automatically enables a lightweight background keepalive to deliver notifications.
+- **Serverless remote subscription management:** Optionally, operators can publish a static `manifest.json` signed with an offline `Ed25519` key containing per-user slots encrypted with individual `AES-256-GCM` keys. This lets you rotate a blocked panel domain or revoke access without rebuilding the APK.
 
 ---
 
-## Сборка собственного APK
+## Quick Start (Connect a Subscription)
 
-> **Обязательно перед сборкой:** получите собственные `api_id` и `api_hash` на <https://my.telegram.org>. Без собственных ключей API Telegram сервер вернёт ошибку `API_ID_PUBLISHED_FLOOD` и не позволит авторизоваться.
+You can connect a subscription either before signing in or inside an already configured app:
 
-Во всех способах ниже собирается единый универсальный релизный APK (`:TMessagesProj_AppHuawei:assembleAfatRelease`, `APP_PACKAGE=io.github.mihateu.veilgram`) под 4 ABI (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) с поддержкой GMS и HMS.
+1. **On the login screen:** Tap the **shield icon** in the top-right corner.
+2. **In a signed-in app:** Open **Settings → Data and Storage → Proxy Settings → Censorship Bypass (VPN Subscription)**.
+3. Paste your subscription link and enable the bypass:
+   - a standard `https://...` URL (compatible with **3x-ui**, **Marzban**, **Remnawave**, **PasarGuard**, **Hiddify**, and **V2Board** panels);
+   - or a personal `tgvpn://v1/...` invite key.
 
-### Способ 1 — GitHub Actions (рекомендуется, без установки Android SDK)
+---
 
-1. Сделайте fork репозитория и перейдите в **Settings → Secrets and variables → Actions** (раздел *Repository secrets*).
-2. Добавьте нужные секреты:
-   - **Обязательные для входа в Telegram:**
-     - `TELEGRAM_APP_ID` — ваш числовой `api_id` с <https://my.telegram.org>
-     - `TELEGRAM_APP_HASH` — ваш `api_hash` с <https://my.telegram.org>
-   - **Для постоянной релизной подписи APK (рекомендуется для обновлений поверх установленного APK):**
-     - `RELEASE_KEYSTORE_B64` — содержимое keystore в одну строку (`base64 -w0 path/to/release.keystore`)
-     - `RELEASE_STORE_PASSWORD` — пароль хранилища ключей
-     - `RELEASE_KEY_ALIAS` — alias ключа
-     - `RELEASE_KEY_PASSWORD` — пароль ключа
-   - **Опционально (для удалённого манифеста и собственных FCM/HMS пушей):**
-     - `VPN_OPERATOR_PUBKEY_HEX` — 64-символьный hex публичного ключа `Ed25519` (из `sub_admin.py init`)
-     - `VPN_MANIFEST_MIRRORS` — HTTPS-URL зеркал `manifest.json` через запятую
-     - `GOOGLE_SERVICES_JSON_B64` — ваш `google-services.json` в Base64 (`base64 -w0`)
-     - `AGCONNECT_SERVICES_JSON_B64` — ваш `agconnect-services.json` в Base64 (`base64 -w0`)
-3. Перейдите во вкладку **Actions**, запустите workflow **Build Unified VPN-Bypass APK** (`workflow_dispatch`, также запускается при push в `main` / `feat/vpn-subscription-bypass` и тегах `v*`).
-4. После завершения сборки скачайте артефакт **`telegram-vpnbypass-afat-release-apk`**.
+## Building Your Own APK
 
-### Способ 2 — Docker
+> **Required before building:** Obtain your own `api_id` and `api_hash` at <https://my.telegram.org>. Without your own API credentials, Telegram servers will reject login attempts with `API_ID_PUBLISHED_FLOOD`.
 
-Использует [`Dockerfile.build`](Dockerfile.build) (JDK 17, Go 1.26, `gomobile`, Gradle 9.9.2, Android SDK 36, NDK `27.2.12479018`, CMake `3.22.1`) и скрипт [`scripts/build-local.sh`](scripts/build-local.sh):
+All three methods below build a single universal release APK (`:TMessagesProj_AppHuawei:assembleAfatRelease`, `APP_PACKAGE=io.github.mihateu.veilgram`) covering 4 ABIs (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) with both GMS and HMS support.
+
+### Method 1 — GitHub Actions (Recommended, No Android SDK Required)
+
+1. Fork this repository and open **Settings → Secrets and variables → Actions** (*Repository secrets*).
+2. Add the required secrets:
+   - **Required for Telegram login:**
+     - `TELEGRAM_APP_ID` — your numeric `api_id` from <https://my.telegram.org>
+     - `TELEGRAM_APP_HASH` — your `api_hash` from <https://my.telegram.org>
+   - **For a consistent release APK signature (recommended for in-place updates over an installed APK):**
+     - `RELEASE_KEYSTORE_B64` — single-line Base64 contents of your keystore (`base64 -w0 path/to/release.keystore`)
+     - `RELEASE_STORE_PASSWORD` — keystore password
+     - `RELEASE_KEY_ALIAS` — key alias
+     - `RELEASE_KEY_PASSWORD` — key password
+   - **Optional (for remote manifest updates and custom FCM/HMS push):**
+     - `VPN_OPERATOR_PUBKEY_HEX` — 64-character hex `Ed25519` public key (from `sub_admin.py init`)
+     - `VPN_MANIFEST_MIRRORS` — comma-separated HTTPS URLs of `manifest.json` mirrors
+     - `GOOGLE_SERVICES_JSON_B64` — your `google-services.json` encoded as Base64 (`base64 -w0`)
+     - `AGCONNECT_SERVICES_JSON_B64` — your `agconnect-services.json` encoded as Base64 (`base64 -w0`)
+3. Open the **Actions** tab and run the **Build Unified VPN-Bypass APK** workflow (`workflow_dispatch`; also triggered on pushes to `main` / `feat/vpn-subscription-bypass` and `v*` tags).
+4. Once the build finishes, download the **`telegram-vpnbypass-afat-release-apk`** artifact.
+
+### Method 2 — Docker
+
+Uses [`Dockerfile.build`](Dockerfile.build) (JDK 17, Go 1.26, `gomobile`, Gradle 9.9.2, Android SDK 36, NDK `27.2.12479018`, CMake `3.22.1`) and [`scripts/build-local.sh`](scripts/build-local.sh):
 
 ```bash
 export TELEGRAM_APP_ID="12345678"
 export TELEGRAM_APP_HASH="0123456789abcdef0123456789abcdef"
 
-# Для продакшен-подписи положите свой keystore в TMessagesProj/config/release.keystore и задайте:
+# For production signing, place your keystore at TMessagesProj/config/release.keystore and set:
 # export RELEASE_STORE_PASSWORD="..."
 # export RELEASE_KEY_ALIAS="..."
 # export RELEASE_KEY_PASSWORD="..."
 
-# Опционально для удалённого манифеста:
-# export VPN_OPERATOR_PUBKEY_HEX="<64_hex_ключа_Ed25519>"
+# Optional for remote manifest support:
+# export VPN_OPERATOR_PUBKEY_HEX="<64_hex_Ed25519_pubkey>"
 # export VPN_MANIFEST_MIRRORS="https://cdn1.example.com/manifest.json,https://cdn2.example.com/manifest.json"
 
 ./scripts/build-local.sh --docker
 ```
 
-Готовый APK будет экспортирован в каталог `build-out/`.
+The built APK is exported to `build-out/`.
 
-> **Предупреждение безопасности:** параметры, передаваемые через `docker build --build-arg` (`TELEGRAM_APP_ID`, `TELEGRAM_APP_HASH`, пароли keystore), сохраняются в метаданных слоёв локального образа (`docker history`). Не публикуйте локально собранный Docker-образ в публичные или общие registry.
+> **Security warning:** Values passed via `docker build --build-arg` (`TELEGRAM_APP_ID`, `TELEGRAM_APP_HASH`, keystore passwords) remain recorded in local image layer metadata (`docker history`). Never push a locally built Docker image to a public or shared registry.
 
-### Способ 3 — Локальная сборка
+### Method 3 — Local Build
 
-**Требования:**
+**Prerequisites:**
 - **JDK 17**
-- **Go 1.26+** (`scripts/build-libxray.sh` автоматически доустановит `gomobile` / `gobind`, если их нет в `PATH`)
-- **Android SDK 36** (`ANDROID_HOME` или `ANDROID_SDK_ROOT`)
-- **Android NDK `27.2.12479018`** и **CMake `3.22.1`**
-- **`nasm`** (требуется при сборке нативных зависимостей)
-- **Python 3.10+** и пакет `cryptography` (`python3 -m pip install cryptography`)
+- **Go 1.26+** (`scripts/build-libxray.sh` automatically installs `gomobile` / `gobind` if missing from `PATH`)
+- **Android SDK 36** (`ANDROID_HOME` or `ANDROID_SDK_ROOT`)
+- **Android NDK `27.2.12479018`** and **CMake `3.22.1`**
+- **`nasm`** (required when compiling native dependencies)
+- **Python 3.10+** with `cryptography` (`python3 -m pip install cryptography`)
 
-**Шаги:**
+**Steps:**
 
-1. Клонируйте репозиторий вместе с подмодулями:
+1. Clone the repository with submodules:
    ```bash
-   git clone --recursive <URL_репозитория>
+   git clone --recursive <repository_URL>
    cd tg-app
    ```
-2. Создайте файл `local.secrets.env` в корне репозитория и ограничьте доступ к нему:
+2. Create `local.secrets.env` in the repository root and restrict its permissions:
    ```bash
    cat <<'EOF' > local.secrets.env
    TELEGRAM_APP_ID=12345678
@@ -128,30 +130,30 @@ export TELEGRAM_APP_HASH="0123456789abcdef0123456789abcdef"
    EOF
    chmod 600 local.secrets.env
    ```
-3. Запустите сборку (при необходимости укажите переменные для прод-подписи и удалённого манифеста):
+3. Run the build (set production signing and remote manifest environment variables if needed):
    ```bash
    ./scripts/build-local.sh
    ```
 
-Скрипт соберёт `TMessagesProj_Modules/vpnbypass/libs/libxray.aar`, сгенерирует обфусцированный нативный заголовок с ключами API, соберёт `:TMessagesProj_AppHuawei:assembleAfatRelease` и положит готовый APK в `build-out/`.
+The script builds `TMessagesProj_Modules/vpnbypass/libs/libxray.aar`, generates the obfuscated native header containing the API credentials, runs `:TMessagesProj_AppHuawei:assembleAfatRelease`, and copies the resulting APK to `build-out/`.
 
 ---
 
-## Удалённое управление подписками (для операторов)
+## Remote Subscription Management (For Operators)
 
-Эта возможность опциональна и нужна администраторам/VPN-операторам, которые раздают свою сборку пользователям: она позволяет без собственного backend-сервера и без пересборки APK **менять заблокированный домен панели**, **выдавать персональные доступы** и **отзывать подписки**.
+This optional feature is designed for administrators and VPN operators distributing their own build to users: without running a backend server or rebuilding the APK, you can **rotate a blocked panel domain**, **issue personal access keys**, and **revoke subscriptions**.
 
-Утилита [`tools/sub-admin/sub_admin.py`](tools/sub-admin/sub_admin.py) работает полностью офлайн (нужен Python 3.10+ и `cryptography`):
+The [`tools/sub-admin/sub_admin.py`](tools/sub-admin/sub_admin.py) CLI works completely offline (requires Python 3.10+ and `cryptography`):
 
-1. **Инициализация ключей оператора (`init`):**
+1. **Initialize operator keys (`init`):**
    ```bash
    python3 tools/sub-admin/sub_admin.py init \
      --state sub-admin.secret.json \
      --mirror https://cdn1.example.com/manifest.json \
      --mirror https://cdn2.example.com/manifest.json
    ```
-   Создаёт `sub-admin.secret.json` (`0600`) и выводит 64-символьный hex публичного ключа (`VPN_OPERATOR_PUBKEY_HEX`), который нужно вшить в APK при сборке.
-2. **Выдача персонального ключа `tgvpn://v1/...` (`issue`):**
+   Creates `sub-admin.secret.json` (`0600`) and prints the 64-character hex public key (`VPN_OPERATOR_PUBKEY_HEX`) to embed into the APK at build time.
+2. **Issue a personal `tgvpn://v1/...` key (`issue`):**
    ```bash
    python3 tools/sub-admin/sub_admin.py issue \
      --state sub-admin.secret.json \
@@ -159,7 +161,7 @@ export TELEGRAM_APP_HASH="0123456789abcdef0123456789abcdef"
      --sub-url "https://panel.example.com/sub/AliceSecretToken" \
      --backup-url "https://backup-panel.example.com/sub/AliceSecretToken"
    ```
-3. **Привязка существующего URL панели (`import-url`)** — пользователь просто вставляет свой обычный `https://...` URL (3x-ui, Marzban, Remnawave, PasarGuard, Hiddify, V2Board):
+3. **Import an existing panel URL (`import-url`)** — the user simply pastes their regular `https://...` URL (3x-ui, Marzban, Remnawave, PasarGuard, Hiddify, V2Board):
    ```bash
    python3 tools/sub-admin/sub_admin.py import-url \
      --state sub-admin.secret.json \
@@ -167,98 +169,98 @@ export TELEGRAM_APP_HASH="0123456789abcdef0123456789abcdef"
      --sub-url "https://panel.example.com:8443/sub/BobToken123?flag=xray#MyVPN" \
      --backup-url "https://backup-panel.example.com:8443/sub/BobToken123?flag=xray"
    ```
-4. **Сборка и публикация подписанного `manifest.json` (`build-manifest`):**
+4. **Build and publish the signed `manifest.json` (`build-manifest`):**
    ```bash
    python3 tools/sub-admin/sub_admin.py build-manifest \
      --state sub-admin.secret.json \
      --out manifest.json \
      --ttl-days 30
    ```
-   Загрузите `manifest.json` на все указанные зеркала:
-   - **GitHub Pages / GitHub Gist (raw URL)** — быстрый статический HTTPS-хостинг;
-   - **Cloudflare R2 / Workers** — раздача JSON с edge-кэшированием;
-   - **Amazon S3 / S3-совместимое хранилище + CDN**;
-   - **Nginx / Caddy за CDN** — статика с `Content-Type: application/json`.
-5. **Оперативное управление после выдачи APK** (после каждой операции пересоберите и залейте `manifest.json`):
-   - Массовая смена домена панели (`rotate-domain`):
+   Upload `manifest.json` to all configured mirrors:
+   - **GitHub Pages / GitHub Gist (raw URL)** — fast static HTTPS hosting;
+   - **Cloudflare R2 / Workers** — edge-cached JSON delivery;
+   - **Amazon S3 / S3-compatible storage + CDN**;
+   - **Nginx / Caddy behind a CDN** — static serving with `Content-Type: application/json`.
+5. **Day-to-day management after APK distribution** (rebuild and re-upload `manifest.json` after each change):
+   - Bulk panel domain rotation (`rotate-domain`):
      ```bash
      python3 tools/sub-admin/sub_admin.py rotate-domain \
        --state sub-admin.secret.json \
        --from-host old-panel.example.com \
        --to-host new-panel.example.com
      ```
-   - Точечная замена URL одного клиента (`set-url`):
+   - Single-client URL update (`set-url`):
      ```bash
      python3 tools/sub-admin/sub_admin.py set-url \
        --state sub-admin.secret.json \
        --client alice \
        --sub-url "https://eu2.example.com/sub/NewAliceToken"
      ```
-   - Отзыв доступа (`revoke`):
+   - Access revocation (`revoke`):
      ```bash
      python3 tools/sub-admin/sub_admin.py revoke \
        --state sub-admin.secret.json \
        --client bob
      ```
 
-Подробная инструкция для операторов находится в [`docs/OPERATOR_GUIDE.md`](docs/OPERATOR_GUIDE.md).
+See [`docs/OPERATOR_GUIDE.md`](docs/OPERATOR_GUIDE.md) for the complete operator handbook.
 
 ---
 
-## Безопасность и приватность
+## Security and Privacy
 
-- **Без `VpnService` и перехвата чужого трафика:** обход работает исключительно внутри процесса приложения.
-- **Fail-Closed маршрутизация:** при включённом обходе и отсутствии активного здорового узла (прогрев, переключение, сбой всех узлов, сон) трафик Telegram направляется на discard-порт `127.0.0.1:9`, а прямые сокеты VoIP блокируются — утечка реального IP в `DIRECT` исключена.
-- **Loopback-only `Xray-core` с эфемерными RAM-кредами:** локальные SOCKS5 и HTTP инбаунды слушаются строго на `127.0.0.1` со случайными портами и одноразовыми 256-битными логином и паролем на каждую сессию, существующими только в оперативной памяти.
-- **Локальное шифрование:** URL подписки, секреты и защита от отката версии манифеста хранятся в бинарном хранилище, зашифрованном ключом `AndroidKeyStore` (`AES-256-GCM`).
-- **Защита от SSRF и сетевых утечек:**
-  - В конфигурации `Xray-core` все приватные, loopback, link-local и CGNAT CIDR (IPv4 и IPv6) принудительно направляются в `blackhole`.
-  - Встроенный DoH-резолвер и HTTP-загрузчик подписок блокируют приватные/зарезервированные IP-адреса, HTTPS → HTTP downgrade и редиректы на внутренние адреса, а также ограничивают размер ответов (`2 MiB`) и YAML aliases.
-  - Флаг `allowInsecure` / `skip-cert-verify` поддерживается для совместимости с подписками `Hysteria2` и `TLS` (для `REALITY` всегда игнорируется).
-- **Обфускация `APP_ID` и `APP_HASH`:** [`tools/gen_native_credentials.py`](tools/gen_native_credentials.py) упаковывает ключи Telegram API в генерируемый заголовок `VpnApiCredentialsGenerated.h` с XOR-масками и битовой ротацией, не сохраняя их в открытом виде в `BuildVars.java`.
-- **Редактирование логов:** `SafeLogger` маскирует прокси-URI, токены, UUID, пароли и IP-адреса; `Xray-core` запускается с `"loglevel": "none"`.
-- **Гигиена репозитория:** секретные и локальные файлы (`local.secrets.env`, `*.secret.json`, `manifest.json`, `TMessagesProj/jni/voip/VpnApiCredentialsGenerated.h`) исключены через [`.gitignore`](.gitignore) и [`.dockerignore`](.dockerignore). В репозитории находятся только стандартный тестовый `TMessagesProj/config/release.keystore` и шаблонные клиентские конфиги пушей от upstream — перед публичным релизом замените их собственными.
+- **No `VpnService` or cross-app traffic interception:** The bypass runs strictly inside the application process.
+- **Fail-closed routing:** When the bypass is enabled and no healthy node is available (warmup, failover, all nodes down, or sleep), Telegram traffic is routed to the discard port `127.0.0.1:9` and direct VoIP sockets are blocked—preventing real IP leaks over `DIRECT`.
+- **Loopback-only `Xray-core` with ephemeral RAM credentials:** Local SOCKS5 and HTTP inbounds bind strictly to `127.0.0.1` on random ports with single-use, per-session 256-bit usernames and passwords held only in memory.
+- **Local encryption:** Subscription URLs, secrets, and manifest rollback-protection state are stored in a binary store encrypted via `AndroidKeyStore` (`AES-256-GCM`).
+- **SSRF and network leak protection:**
+  - `Xray-core` routing forces all private, loopback, link-local, and CGNAT CIDRs (IPv4 and IPv6) into `blackhole`.
+  - The built-in DoH resolver and HTTP subscription fetcher block private/reserved IP addresses, HTTPS-to-HTTP downgrades, and redirects to internal addresses, while enforcing response size limits (`2 MiB`) and YAML alias limits.
+  - The `allowInsecure` / `skip-cert-verify` flag is supported for compatibility with `Hysteria2` and `TLS` subscriptions (and is always ignored for `REALITY`).
+- **`APP_ID` and `APP_HASH` obfuscation:** [`tools/gen_native_credentials.py`](tools/gen_native_credentials.py) encodes Telegram API credentials into the generated `VpnApiCredentialsGenerated.h` header using XOR masks and bit rotation instead of storing them in plaintext in `BuildVars.java`.
+- **Log redaction:** `SafeLogger` masks proxy URIs, tokens, UUIDs, passwords, and IP addresses; `Xray-core` runs with `"loglevel": "none"`.
+- **Repository hygiene:** Secret and local files (`local.secrets.env`, `*.secret.json`, `manifest.json`, `TMessagesProj/jni/voip/VpnApiCredentialsGenerated.h`) are excluded via [`.gitignore`](.gitignore) and [`.dockerignore`](.dockerignore). The repository only contains the standard upstream test `TMessagesProj/config/release.keystore` and template push configs—replace them with your own before a public release.
 
 ---
 
-## Разработка, тесты и обновление upstream
+## Development, Testing, and Upstream Sync
 
-### Структура проекта
+### Project Layout
 
-- [`TMessagesProj_Modules/vpnbypass/`](TMessagesProj_Modules/vpnbypass) — основной Android- и Java-модуль подсистемы обхода (парсер подписок, `Xray-core` wrapper, селектор узлов, контроллер жизненного цикла, UI, обёртка `go-xray`).
-- [`TMessagesProj/jni/voip/`](TMessagesProj/jni/voip) (`VpnSocks5*`, `tests/`) — нативный C++ транспорт SOCKS5 (`CONNECT` / `UDP ASSOCIATE`) для звонков и unit-тесты с ASan/UBSan.
-- [`tools/`](tools) — скрипты генерации нативных ключей API, CLI оператора (`tools/sub-admin/`) и комплексный верификатор целостности проекта.
-- [`scripts/`](scripts) — скрипты сборки `libxray.aar`, локальной/Docker-сборки APK и обновления upstream.
-- [`docs/`](docs) — руководство оператора и документация проекта.
+- [`TMessagesProj_Modules/vpnbypass/`](TMessagesProj_Modules/vpnbypass) — main Android and Java module for the bypass subsystem (subscription parser, `Xray-core` wrapper, node selector, lifecycle controller, UI, and `go-xray` wrapper).
+- [`TMessagesProj/jni/voip/`](TMessagesProj/jni/voip) (`VpnSocks5*`, `tests/`) — native C++ SOCKS5 transport (`CONNECT` / `UDP ASSOCIATE`) for VoIP calls and ASan/UBSan unit tests.
+- [`tools/`](tools) — native API credential generator, operator CLI (`tools/sub-admin/`), and unified project integrity verifier.
+- [`scripts/`](scripts) — build scripts for `libxray.aar`, local/Docker APK builds, and upstream synchronization.
+- [`docs/`](docs) — operator guide and project documentation.
 
-### Проверка целостности и тесты
+### Integrity Verification and Tests
 
-Перед коммитами или после слияния обновлений запускайте единый верификатор:
+Run the unified verifier before committing or after merging upstream updates:
 
 ```bash
 python3 -B tools/verify_project_integrity.py
 ```
 
-Он выполняет 6 групп проверок:
-1. Java unit-тесты (`:TMessagesProj_Modules:vpnbypass:core`).
-2. Python unit-тесты (`tools/sub-admin` и `tools/test_gen_native_credentials.py`).
-3. Нативные C++ тесты `vpn_socks5_test` под ASan/UBSan.
-4. Целостность git-сабмодулей (сабмодули `tgcalls`, `webrtc`, `td` не модифицированы).
-5. Бюджет изоляции изменений от upstream (только изолированные каталоги и утверждённые точки интеграции).
-6. Инварианты безопасности, отсутствие закоммиченных секретов, совместимость с Android API 23 и наличие сборочных артефактов.
+It runs 6 check suites:
+1. Java unit tests (`:TMessagesProj_Modules:vpnbypass:core`).
+2. Python unit tests (`tools/sub-admin` and `tools/test_gen_native_credentials.py`).
+3. Native C++ `vpn_socks5_test` suite under ASan/UBSan.
+4. Git submodule integrity (`tgcalls`, `webrtc`, and `td` submodules untouched).
+5. Upstream diff isolation budget (only isolated directories and approved integration hooks).
+6. Security invariants, zero committed secrets, Android API 23 compatibility, and required build/doc artifacts.
 
-### Обновление до актуального `DrKLO/Telegram`
+### Syncing with Upstream `DrKLO/Telegram`
 
 ```bash
 ./scripts/update-upstream.sh
 ```
 
-Скрипт подтянет `upstream/master`, выполнит `git rebase`, синхронизирует сабмодули и прогонит `verify_project_integrity.py`.
+The script fetches `upstream/master`, runs `git rebase`, syncs submodules, and runs `verify_project_integrity.py`.
 
 ---
 
-## Лицензия и требования Telegram API
+## License and Telegram API Requirements
 
-- Проект (`veilGram`) является неофициальным клиентом для сети Telegram на базе исходного кода [`DrKLO/Telegram`](https://github.com/DrKLO/Telegram) и распространяется по лицензии **GNU GPLv2** (см. [`LICENSE`](LICENSE)). При распространении модифицированных сборок вы обязаны публиковать исходный код ваших изменений.
-- Клиент уже использует собственное название (**`veilGram`**), идентификатор пакета (**`APP_PACKAGE=io.github.mihateu.veilgram`**) и собственный логотип; если вы собираете и публикуете собственный форк, выберите для него собственные название, `APP_PACKAGE` и иконку.
-- При создании собственной сборки обязательно используйте собственные `api_id` и `api_hash` с <https://my.telegram.org> и соблюдайте [правила безопасности Telegram MTProto](https://core.telegram.org/mtproto/security_guidelines).
+- This project (`veilGram`) is an unofficial Telegram client based on [`DrKLO/Telegram`](https://github.com/DrKLO/Telegram) and is licensed under **GNU GPLv2** (see [`LICENSE`](LICENSE)). If you distribute modified builds, you must publish the source code of your changes.
+- This client uses its own name (**`veilGram`**), package ID (**`APP_PACKAGE=io.github.mihateu.veilgram`**), and custom icon; if you build and publish your own fork, choose a distinct name, `APP_PACKAGE`, and icon.
+- When building your own release, you must obtain your own `api_id` and `api_hash` from <https://my.telegram.org> and comply with the [Telegram MTProto Security Guidelines](https://core.telegram.org/mtproto/security_guidelines).

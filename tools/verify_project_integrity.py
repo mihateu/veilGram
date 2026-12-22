@@ -29,6 +29,7 @@ ISOLATED_PREFIXES = (
 ISOLATED_EXACT_FILES = {
     "Dockerfile.build",
     ".dockerignore",
+    "README_RU.md",
 }
 
 APPROVED_UPSTREAM_HOOKS = {
