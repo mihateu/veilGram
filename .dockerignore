@@ -20,6 +20,7 @@ tools/sub-admin/.venv/
 **/__pycache__/
 *.py[cod]
 *.jks
+*.keystore
 *.p12
 *.pem
 *.key

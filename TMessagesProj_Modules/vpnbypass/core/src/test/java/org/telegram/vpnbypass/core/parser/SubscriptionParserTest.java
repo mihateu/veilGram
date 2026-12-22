@@ -478,4 +478,101 @@ public class SubscriptionParserTest {
         List<OutboundNode> decodedMixed = SubscriptionParser.parse(b64Mixed.getBytes(StandardCharsets.UTF_8));
         assertEquals(2, decodedMixed.size());
     }
+
+    @Test
+    public void validator_rejectsUnencryptedVlessTrojanWeakVmessAndLegacySsCiphers() {
+        OutboundNode vlessNone = OutboundNode.builder()
+                .protocol(OutboundNode.Protocol.VLESS)
+                .security(OutboundNode.Security.NONE)
+                .host("198.51.100.10")
+                .port(443)
+                .credential("550e8400-e29b-41d4-a716-446655440000")
+                .build();
+        assertFalse(OutboundNodeValidator.isSafeAndValid(vlessNone));
+
+        OutboundNode trojanNone = OutboundNode.builder()
+                .protocol(OutboundNode.Protocol.TROJAN)
+                .security(OutboundNode.Security.NONE)
+                .host("198.51.100.10")
+                .port(443)
+                .credential("secret")
+                .build();
+        assertFalse(OutboundNodeValidator.isSafeAndValid(trojanNone));
+
+        for (String badVmessCipher : Arrays.asList("none", "NONE", "zero", "Zero")) {
+            OutboundNode vmessWeak = OutboundNode.builder()
+                    .protocol(OutboundNode.Protocol.VMESS)
+                    .security(OutboundNode.Security.TLS)
+                    .host("198.51.100.10")
+                    .port(443)
+                    .credential("550e8400-e29b-41d4-a716-446655440000")
+                    .cipher(badVmessCipher)
+                    .build();
+            assertFalse(OutboundNodeValidator.isSafeAndValid(vmessWeak));
+        }
+
+        for (String badSsCipher : Arrays.asList("rc4-md5", "aes-128-cfb", "none")) {
+            OutboundNode ssWeak = OutboundNode.builder()
+                    .protocol(OutboundNode.Protocol.SHADOWSOCKS)
+                    .host("198.51.100.10")
+                    .port(8388)
+                    .credential("pass")
+                    .cipher(badSsCipher)
+                    .build();
+            assertFalse(OutboundNodeValidator.isSafeAndValid(ssWeak));
+        }
+
+        for (String goodSsCipher : Arrays.asList(
+                "aes-128-gcm",
+                "AES-256-GCM",
+                "chacha20-ietf-poly1305",
+                "xchacha20-ietf-poly1305",
+                "2022-blake3-aes-128-gcm",
+                "2022-blake3-aes-256-gcm",
+                "2022-blake3-chacha20-poly1305"
+        )) {
+            OutboundNode ssGood = OutboundNode.builder()
+                    .protocol(OutboundNode.Protocol.SHADOWSOCKS)
+                    .host("198.51.100.10")
+                    .port(8388)
+                    .credential("pass")
+                    .cipher(goodSsCipher)
+                    .build();
+            assertTrue("Expected AEAD/SS2022 cipher accepted: " + goodSsCipher,
+                    OutboundNodeValidator.isSafeAndValid(ssGood));
+        }
+    }
+
+    @Test
+    public void sanitizeXhttpExtra_rejectsCrlfOversizedTooManyEntriesAndDeepNesting() {
+        assertEquals(null, SubscriptionParser.sanitizeXhttpExtra(
+                "{\"headers\":{\"X-Test\":\"ok\\r\\nInjected: 1\"}}"));
+        assertEquals(null, SubscriptionParser.sanitizeXhttpExtra(
+                "{\"headers\":{\"Bad\\nKey\":\"val\"}}"));
+        assertEquals(null, SubscriptionParser.sanitizeXhttpExtra(
+                "{\"xPaddingBytes\":\"100\\u0000200\"}"));
+
+        StringBuilder big = new StringBuilder("{\"xPaddingBytes\":\"");
+        for (int i = 0; i < 8200; i++) {
+            big.append('a');
+        }
+        big.append("\"}");
+        assertEquals(null, SubscriptionParser.sanitizeXhttpExtra(big.toString()));
+
+        StringBuilder tooManyHeaders = new StringBuilder("{\"headers\":{");
+        for (int i = 0; i < 33; i++) {
+            if (i > 0) {
+                tooManyHeaders.append(',');
+            }
+            tooManyHeaders.append("\"H").append(i).append("\":\"v\"");
+        }
+        tooManyHeaders.append("}}");
+        assertEquals(null, SubscriptionParser.sanitizeXhttpExtra(tooManyHeaders.toString()));
+
+        assertEquals(null, SubscriptionParser.sanitizeXhttpExtra(
+                "{\"xmux\":{\"a\":{\"b\":{\"c\":1}}}}"));
+
+        assertNotNull(SubscriptionParser.sanitizeXhttpExtra(
+                "{\"xmux\":{\"maxConcurrency\":16,\"nested\":{\"k\":\"v\"},\"arr\":[1,2]},\"headers\":{\"X-Ok\":[\"a\",\"b\"]}}"));
+    }
 }

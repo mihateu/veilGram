@@ -54,6 +54,7 @@ public final class CensorshipResistantFetcher {
     private final DoHResolver doHResolver;
     private final SSLSocketFactory sslSocketFactory;
     private final HostnameVerifier hostnameVerifier;
+    private final boolean allowLoopbackAndHttpForTest;
 
     public CensorshipResistantFetcher() {
         this(new DoHResolver(), (SSLSocketFactory) SSLSocketFactory.getDefault());
@@ -64,13 +65,40 @@ public final class CensorshipResistantFetcher {
     }
 
     public CensorshipResistantFetcher(DoHResolver doHResolver, SSLSocketFactory sslSocketFactory) {
-        this(doHResolver, sslSocketFactory, HttpsURLConnection.getDefaultHostnameVerifier());
+        this(doHResolver, sslSocketFactory, HttpsURLConnection.getDefaultHostnameVerifier(), false);
+    }
+
+    CensorshipResistantFetcher(boolean allowLoopbackAndHttpForTest) {
+        this(
+                new DoHResolver(),
+                (SSLSocketFactory) SSLSocketFactory.getDefault(),
+                HttpsURLConnection.getDefaultHostnameVerifier(),
+                allowLoopbackAndHttpForTest
+        );
+    }
+
+    CensorshipResistantFetcher(DoHResolver doHResolver, boolean allowLoopbackAndHttpForTest) {
+        this(
+                doHResolver,
+                (SSLSocketFactory) SSLSocketFactory.getDefault(),
+                HttpsURLConnection.getDefaultHostnameVerifier(),
+                allowLoopbackAndHttpForTest
+        );
     }
 
     CensorshipResistantFetcher(
             DoHResolver doHResolver,
             SSLSocketFactory sslSocketFactory,
             HostnameVerifier hostnameVerifier
+    ) {
+        this(doHResolver, sslSocketFactory, hostnameVerifier, false);
+    }
+
+    CensorshipResistantFetcher(
+            DoHResolver doHResolver,
+            SSLSocketFactory sslSocketFactory,
+            HostnameVerifier hostnameVerifier,
+            boolean allowLoopbackAndHttpForTest
     ) {
         if (doHResolver == null) {
             throw new IllegalArgumentException("doHResolver must not be null");
@@ -84,6 +112,7 @@ public final class CensorshipResistantFetcher {
         this.doHResolver = doHResolver;
         this.sslSocketFactory = sslSocketFactory;
         this.hostnameVerifier = hostnameVerifier;
+        this.allowLoopbackAndHttpForTest = allowLoopbackAndHttpForTest;
     }
 
     /**
@@ -119,6 +148,30 @@ public final class CensorshipResistantFetcher {
             String userAgent,
             Map<String, String> extraHeaders
     ) throws IOException {
+        return fetchBytes(
+                candidateUrls,
+                activeLocalProxy,
+                timeoutMs,
+                maxBytes,
+                userAgent,
+                extraHeaders,
+                true
+        );
+    }
+
+    /**
+     * Fetches bytes from the first succeeding URL in {@code candidateUrls} with explicit control
+     * over whether direct fallback is allowed when {@code activeLocalProxy} is non-null.
+     */
+    public byte[] fetchBytes(
+            List<String> candidateUrls,
+            SessionCredentials activeLocalProxy,
+            int timeoutMs,
+            int maxBytes,
+            String userAgent,
+            Map<String, String> extraHeaders,
+            boolean allowDirectFallback
+    ) throws IOException {
         if (candidateUrls == null || candidateUrls.isEmpty()) {
             throw new IllegalArgumentException("candidateUrls must not be empty");
         }
@@ -151,11 +204,14 @@ public final class CensorshipResistantFetcher {
                 } catch (RedirectSecurityException e) {
                     lastFailure = e;
                     securityRejectedUrls.add(url);
-                    SafeLogger.warn(TAG, "Proxy fetch rejected redirect, trying next candidate: " + e.getMessage());
+                    SafeLogger.warn(TAG, "Proxy fetch rejected URL/redirect, trying next candidate: " + e.getMessage());
                 } catch (IOException e) {
                     lastFailure = e;
                     SafeLogger.warn(TAG, "Proxy fetch failed, trying next candidate: " + e.getMessage());
                 }
+            }
+            if (!allowDirectFallback) {
+                throw new IOException("All proxy fetch attempts failed", lastFailure);
             }
         }
 
@@ -190,6 +246,11 @@ public final class CensorshipResistantFetcher {
             Map<String, String> extraHeaders
     ) throws IOException {
         URI current = parseHttpUri(rawUrl);
+        String initialHost = extractHost(current);
+        if (OutboundNodeValidator.isForbiddenTargetHost(initialHost)
+                && !(allowLoopbackAndHttpForTest && isLocalhostOrLoopbackLiteral(initialHost))) {
+            throw new RedirectSecurityException("Refusing forbidden private/loopback host");
+        }
         for (int redirectCount = 0; redirectCount <= MAX_REDIRECTS; redirectCount++) {
             HttpResponse response = executeSingleHttpGet(
                     current,
@@ -218,9 +279,11 @@ public final class CensorshipResistantFetcher {
                 }
                 String currentHost = extractHost(current);
                 String nextHost = extractHost(nextUri);
-                if (!isLocalhostOrLoopbackLiteral(currentHost)
-                        && OutboundNodeValidator.isForbiddenTargetHost(nextHost)) {
-                    throw new RedirectSecurityException("Refusing redirect to private/loopback host");
+                boolean allowTestLoopbackRedirect = allowLoopbackAndHttpForTest
+                        && isLocalhostOrLoopbackLiteral(currentHost)
+                        && isLocalhostOrLoopbackLiteral(nextHost);
+                if (OutboundNodeValidator.isForbiddenTargetHost(nextHost) && !allowTestLoopbackRedirect) {
+                    throw new RedirectSecurityException("Refusing forbidden private/loopback host");
                 }
                 current = nextUri;
                 continue;
@@ -285,8 +348,8 @@ public final class CensorshipResistantFetcher {
         throw lastError != null ? lastError : new IOException("No resolved addresses for host");
     }
 
-    private static List<InetAddress> resolveSystemAddresses(String host) {
-        boolean allowLoopback = isLocalhostOrLoopbackLiteral(host);
+    private List<InetAddress> resolveSystemAddresses(String host) {
+        boolean allowLoopback = allowLoopbackAndHttpForTest && isLocalhostOrLoopbackLiteral(host);
         try {
             InetAddress[] resolved = InetAddress.getAllByName(host);
             List<InetAddress> filtered = new ArrayList<>(resolved.length);
@@ -763,7 +826,7 @@ public final class CensorshipResistantFetcher {
         return buf;
     }
 
-    private static URI parseHttpUri(String rawUrl) throws IOException {
+    private URI parseHttpUri(String rawUrl) throws IOException {
         if (rawUrl == null || rawUrl.trim().isEmpty()) {
             throw new IOException("URL must not be empty");
         }
@@ -774,7 +837,9 @@ public final class CensorshipResistantFetcher {
             throw new IOException("Invalid URL syntax", e);
         }
         String scheme = uri.getScheme();
-        if (scheme == null || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))) {
+        boolean isHttps = "https".equalsIgnoreCase(scheme);
+        boolean isAllowedHttp = allowLoopbackAndHttpForTest && "http".equalsIgnoreCase(scheme);
+        if (scheme == null || (!isHttps && !isAllowedHttp)) {
             throw new IOException("Unsupported URL scheme");
         }
         extractHost(uri);

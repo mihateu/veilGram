@@ -53,6 +53,11 @@ android {
     }
 
     signingConfigs {
+        def resolvedKeystorePath = project.findProperty('RELEASE_KEYSTORE_PATH') ?: System.getenv('RELEASE_KEYSTORE_PATH')
+        def resolvedKeystoreFile = (resolvedKeystorePath != null && !resolvedKeystorePath.toString().trim().isEmpty())
+                ? rootProject.file(resolvedKeystorePath.toString().trim())
+                : file("../TMessagesProj/config/release.keystore")
+
         debug {
             storeFile file("../TMessagesProj/config/release.keystore")
             storePassword RELEASE_STORE_PASSWORD
@@ -61,7 +66,7 @@ android {
         }
 
         release {
-            storeFile file("../TMessagesProj/config/release.keystore")
+            storeFile resolvedKeystoreFile
             storePassword RELEASE_STORE_PASSWORD
             keyAlias RELEASE_KEY_ALIAS
             keyPassword RELEASE_KEY_PASSWORD

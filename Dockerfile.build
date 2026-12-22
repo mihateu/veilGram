@@ -44,28 +44,41 @@ RUN yes | sdkmanager --sdk_root="${ANDROID_HOME}" --licenses && \
         "ndk;${ANDROID_NDK_VERSION}" \
         "cmake;3.22.1"
 
-RUN go install golang.org/x/mobile/cmd/gomobile@latest && \
-    go install golang.org/x/mobile/cmd/gobind@latest && \
+ARG GOMOBILE_VERSION=v0.0.0-20261210021432-8278c22f72ca
+
+RUN go install "golang.org/x/mobile/cmd/gomobile@${GOMOBILE_VERSION}" && \
+    go install "golang.org/x/mobile/cmd/gobind@${GOMOBILE_VERSION}" && \
     gomobile init
 
 ARG VPN_OPERATOR_PUBKEY_HEX=0000000000000000000000000000000000000000000000000000000000000000
 ARG VPN_MANIFEST_MIRRORS=
-ARG TELEGRAM_APP_ID=
-ARG TELEGRAM_APP_HASH=
-ARG RELEASE_STORE_PASSWORD=android
-ARG RELEASE_KEY_ALIAS=androidkey
-ARG RELEASE_KEY_PASSWORD=android
 
 WORKDIR /workspace
 COPY . /workspace
 
-RUN python3 tools/gen_native_credentials.py
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
-RUN if [ ! -f TMessagesProj/config/release.keystore ]; then \
-        echo "WARNING: Generating ephemeral release.keystore for Docker build; mount a persistent keystore in production." >&2 && \
-        mkdir -p TMessagesProj/config && \
+RUN --mount=type=secret,id=telegram_secrets,required=false \
+    --mount=type=secret,id=keystore_env,required=false \
+    --mount=type=secret,id=release_keystore,required=false \
+    if [ -f /run/secrets/telegram_secrets ]; then \
+        set -a; . /run/secrets/telegram_secrets; set +a; \
+    fi; \
+    if [ -f /run/secrets/keystore_env ]; then \
+        set -a; . /run/secrets/keystore_env; set +a; \
+    fi; \
+    python3 tools/gen_native_credentials.py; \
+    if [ -f /run/secrets/release_keystore ]; then \
+        cp /run/secrets/release_keystore /tmp/build.keystore; \
+        chmod 600 /tmp/build.keystore; \
+    else \
+        echo "WARNING: No release_keystore secret mounted; generating ephemeral keystore for Docker build." >&2; \
+        EPHEMERAL_PASS="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"; \
+        RELEASE_KEY_ALIAS="${RELEASE_KEY_ALIAS:-androidkey}"; \
+        RELEASE_STORE_PASSWORD="${RELEASE_STORE_PASSWORD:-$EPHEMERAL_PASS}"; \
+        RELEASE_KEY_PASSWORD="${RELEASE_KEY_PASSWORD:-$EPHEMERAL_PASS}"; \
         keytool -genkeypair -v \
-            -keystore TMessagesProj/config/release.keystore \
+            -keystore /tmp/build.keystore \
             -storepass "${RELEASE_STORE_PASSWORD}" \
             -keypass "${RELEASE_KEY_PASSWORD}" \
             -alias "${RELEASE_KEY_ALIAS}" \
@@ -73,16 +86,20 @@ RUN if [ ! -f TMessagesProj/config/release.keystore ]; then \
             -keysize 2048 \
             -validity 10000 \
             -dname "CN=TelegramVPNBypass,O=Operator,C=US"; \
-    fi
-
-RUN ./scripts/build-libxray.sh && \
+    fi; \
+    export ORG_GRADLE_PROJECT_RELEASE_KEYSTORE_PATH="/tmp/build.keystore"; \
+    if [ -n "${RELEASE_STORE_PASSWORD:-}" ]; then export ORG_GRADLE_PROJECT_RELEASE_STORE_PASSWORD="${RELEASE_STORE_PASSWORD}"; fi; \
+    if [ -n "${RELEASE_KEY_ALIAS:-}" ]; then export ORG_GRADLE_PROJECT_RELEASE_KEY_ALIAS="${RELEASE_KEY_ALIAS}"; fi; \
+    if [ -n "${RELEASE_KEY_PASSWORD:-}" ]; then export ORG_GRADLE_PROJECT_RELEASE_KEY_PASSWORD="${RELEASE_KEY_PASSWORD}"; fi; \
+    ./scripts/build-libxray.sh && \
     gradle --no-daemon --parallel \
         :TMessagesProj_AppHuawei:assembleAfatRelease \
         "-PVPN_OPERATOR_PUBKEY_HEX=${VPN_OPERATOR_PUBKEY_HEX}" \
         "-PVPN_MANIFEST_MIRRORS=${VPN_MANIFEST_MIRRORS}" \
-        "-PRELEASE_STORE_PASSWORD=${RELEASE_STORE_PASSWORD}" \
-        "-PRELEASE_KEY_ALIAS=${RELEASE_KEY_ALIAS}" \
-        "-PRELEASE_KEY_PASSWORD=${RELEASE_KEY_PASSWORD}" \
-        --stacktrace
+        --stacktrace; \
+    mkdir -p /out; \
+    find /workspace/TMessagesProj_AppHuawei/build/outputs/apk -type f -name '*.apk' -exec cp -v {} /out/ \; ; \
+    rm -f /tmp/build.keystore TMessagesProj/jni/voip/VpnApiCredentialsGenerated.h
 
-CMD ["sh", "-c", "mkdir -p /out && find /workspace/TMessagesProj_AppHuawei/build/outputs/apk -type f -name '*.apk' -exec cp -v {} /out/ \\;"]
+FROM scratch AS export
+COPY --from=builder /out/*.apk /

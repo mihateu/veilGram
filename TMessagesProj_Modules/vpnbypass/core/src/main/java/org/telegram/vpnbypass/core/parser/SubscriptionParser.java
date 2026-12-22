@@ -1378,7 +1378,7 @@ public final class SubscriptionParser {
     }
 
     static String sanitizeXhttpExtra(String rawExtraJson) {
-        if (rawExtraJson == null || rawExtraJson.trim().isEmpty()) {
+        if (rawExtraJson == null || rawExtraJson.trim().isEmpty() || rawExtraJson.length() > 8192) {
             return null;
         }
         try {
@@ -1389,22 +1389,32 @@ public final class SubscriptionParser {
             JsonObject src = parsed.getAsJsonObject();
             JsonObject clean = new JsonObject();
 
-            if (src.has("xmux") && src.get("xmux").isJsonObject()) {
-                clean.add("xmux", src.getAsJsonObject("xmux"));
-            }
-            if (src.has("headers") && src.get("headers").isJsonObject()) {
-                JsonObject cleanHeaders = new JsonObject();
-                for (Map.Entry<String, JsonElement> h : src.getAsJsonObject("headers").entrySet()) {
-                    if (h.getValue().isJsonPrimitive() || h.getValue().isJsonArray()) {
-                        cleanHeaders.add(h.getKey(), h.getValue());
-                    }
+            if (src.has("xmux") && !src.get("xmux").isJsonNull()) {
+                if (!src.get("xmux").isJsonObject()) {
+                    return null;
                 }
-                clean.add("headers", cleanHeaders);
+                JsonObject sanitizedXmux = sanitizeBoundedSubObject(src.getAsJsonObject("xmux"));
+                if (sanitizedXmux == null) {
+                    return null;
+                }
+                clean.add("xmux", sanitizedXmux);
             }
-            copyPrimitiveIfMatch(src, clean, "scMaxEachPostBytes", false);
-            copyPrimitiveIfMatch(src, clean, "scMinPostsIntervalMs", false);
-            copyPrimitiveIfMatch(src, clean, "noGRPCHeaders", true);
-            copyPrimitiveIfMatch(src, clean, "xPaddingBytes", false);
+            if (src.has("headers") && !src.get("headers").isJsonNull()) {
+                if (!src.get("headers").isJsonObject()) {
+                    return null;
+                }
+                JsonObject sanitizedHeaders = sanitizeBoundedSubObject(src.getAsJsonObject("headers"));
+                if (sanitizedHeaders == null) {
+                    return null;
+                }
+                clean.add("headers", sanitizedHeaders);
+            }
+            if (!copyPrimitiveIfMatch(src, clean, "scMaxEachPostBytes", false)
+                    || !copyPrimitiveIfMatch(src, clean, "scMinPostsIntervalMs", false)
+                    || !copyPrimitiveIfMatch(src, clean, "noGRPCHeaders", true)
+                    || !copyPrimitiveIfMatch(src, clean, "xPaddingBytes", false)) {
+                return null;
+            }
 
             return COMPACT_GSON.toJson(clean);
         } catch (RuntimeException e) {
@@ -1412,18 +1422,101 @@ public final class SubscriptionParser {
         }
     }
 
-    private static void copyPrimitiveIfMatch(JsonObject src, JsonObject dst, String key, boolean booleanOnly) {
+    private static JsonObject sanitizeBoundedSubObject(JsonObject srcObj) {
+        if (srcObj.size() > 32) {
+            return null;
+        }
+        JsonObject out = new JsonObject();
+        for (Map.Entry<String, JsonElement> entry : srcObj.entrySet()) {
+            String key = entry.getKey();
+            if (key == null || hasControlChars(key)) {
+                return null;
+            }
+            JsonElement val = entry.getValue();
+            if (val == null || val.isJsonNull()) {
+                continue;
+            }
+            if (!isValidBoundedValue(val, 1)) {
+                return null;
+            }
+            out.add(key, val);
+        }
+        return out;
+    }
+
+    private static boolean isValidBoundedValue(JsonElement el, int remainingDepth) {
+        if (el.isJsonPrimitive()) {
+            com.google.gson.JsonPrimitive prim = el.getAsJsonPrimitive();
+            return !prim.isString() || !hasControlChars(prim.getAsString());
+        }
+        if (remainingDepth <= 0) {
+            return false;
+        }
+        if (el.isJsonArray()) {
+            JsonArray arr = el.getAsJsonArray();
+            if (arr.size() > 32) {
+                return false;
+            }
+            for (JsonElement item : arr) {
+                if (item == null || item.isJsonNull() || !isValidBoundedValue(item, remainingDepth - 1)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (el.isJsonObject()) {
+            JsonObject obj = el.getAsJsonObject();
+            if (obj.size() > 32) {
+                return false;
+            }
+            for (Map.Entry<String, JsonElement> entry : obj.entrySet()) {
+                String k = entry.getKey();
+                if (k == null || hasControlChars(k)) {
+                    return false;
+                }
+                JsonElement v = entry.getValue();
+                if (v == null || v.isJsonNull()) {
+                    continue;
+                }
+                if (!isValidBoundedValue(v, remainingDepth - 1)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean hasControlChars(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < 0x20 || c == 0x7F) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean copyPrimitiveIfMatch(JsonObject src, JsonObject dst, String key, boolean booleanOnly) {
         if (!src.has(key) || !src.get(key).isJsonPrimitive()) {
-            return;
+            return true;
         }
         com.google.gson.JsonPrimitive prim = src.getAsJsonPrimitive(key);
         if (booleanOnly) {
             if (prim.isBoolean()) {
                 dst.add(key, prim);
             }
-        } else if (prim.isNumber() || prim.isString()) {
+            return true;
+        }
+        if (prim.isString()) {
+            if (hasControlChars(prim.getAsString())) {
+                return false;
+            }
+            dst.add(key, prim);
+        } else if (prim.isNumber()) {
             dst.add(key, prim);
         }
+        return true;
     }
 
     private static String tryDecodeDirtyBase64(String input) {

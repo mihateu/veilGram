@@ -496,6 +496,20 @@ class TestCliWorkflowAndZeroLeakage(unittest.TestCase):
             )
             self.assertEqual(decrypted, entry["expected_plaintext"])
 
+    def test_import_url_warns_on_short_token(self):
+        self._run_cli("init", "--state", str(self.state_path))
+        res = self._run_cli(
+            "import-url",
+            "--state",
+            str(self.state_path),
+            "--client",
+            "short_tok",
+            "--sub-url",
+            "https://panel.example.com/sub/abc",
+        )
+        self.assertIn("WARNING:", res.stderr)
+        self.assertIn("tgvpn://v1/", res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

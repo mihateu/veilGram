@@ -113,9 +113,14 @@ public class SignedManifestVerifierTest {
         assertThrows(IllegalArgumentException.class, () -> ActivationCredential.parse(null));
         assertThrows(IllegalArgumentException.class, () -> ActivationCredential.parse("   "));
         assertThrows(IllegalArgumentException.class, () -> ActivationCredential.parse("ftp://example.com/sub"));
+        assertThrows(IllegalArgumentException.class, () -> ActivationCredential.parse("http://example.com/sub"));
         assertThrows(IllegalArgumentException.class, () -> ActivationCredential.parse("vless://uuid@host:443"));
         assertThrows(IllegalArgumentException.class, () -> ActivationCredential.parse("tgvpn://v2/abc"));
         assertThrows(IllegalArgumentException.class, () -> ActivationCredential.parse("tgvpn://v1/!!!"));
+        String httpInvitePayload = Base64Compat.encodeUrlNoPad(
+                "{\"k\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"u\":\"http://panel.example/sub\",\"m\":[]}"
+                        .getBytes(StandardCharsets.UTF_8));
+        assertThrows(IllegalArgumentException.class, () -> ActivationCredential.parse("tgvpn://v1/" + httpInvitePayload));
     }
 
     @Test

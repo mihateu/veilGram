@@ -4142,7 +4142,8 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
 
                 @Override
                 public void onReceivedHttpAuthRequest(WebView view, HttpAuthHandler handler, String host, String realm) {
-                    if (VpnBypassController.getInstance().handleWebViewHttpAuth(host, handler::proceed)) {
+                    String pageUrl = view != null ? view.getUrl() : null;
+                    if (VpnBypassController.getInstance().handleWebViewHttpAuth(host, pageUrl, handler::proceed)) {
                         return;
                     }
                     super.onReceivedHttpAuthRequest(view, handler, host, realm);
@@ -4151,6 +4152,22 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
                 @Override
                 public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                     d("shouldInterceptRequest " + (request == null ? null : request.getUrl()));
+                    if (VpnBypassController.getInstance().isBypassEnabled() && request != null && request.getUrl() != null) {
+                        String reqScheme = request.getUrl().getScheme();
+                        String reqHost = request.getUrl().getHost();
+                        if (reqHost != null && !reqHost.isEmpty()
+                                && ("http".equalsIgnoreCase(reqScheme) || "https".equalsIgnoreCase(reqScheme))
+                                && org.telegram.vpnbypass.core.parser.OutboundNodeValidator.isForbiddenTargetHost(reqHost)) {
+                            return new WebResourceResponse(
+                                    "text/plain",
+                                    "utf-8",
+                                    403,
+                                    "Forbidden",
+                                    java.util.Collections.emptyMap(),
+                                    new java.io.ByteArrayInputStream(new byte[0])
+                            );
+                        }
+                    }
                     if (request != null && isTonsite(request.getUrl())) {
                         d("proxying ton");
                         firstRequest = false;
@@ -4271,6 +4288,23 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
                 @Override
                 public WebResourceResponse shouldInterceptRequest(WebView view, String url) {
                     d("shouldInterceptRequest " + url);
+                    if (VpnBypassController.getInstance().isBypassEnabled() && url != null) {
+                        Uri parsed = Uri.parse(url);
+                        String reqScheme = parsed != null ? parsed.getScheme() : null;
+                        String reqHost = parsed != null ? parsed.getHost() : null;
+                        if (reqHost != null && !reqHost.isEmpty()
+                                && ("http".equalsIgnoreCase(reqScheme) || "https".equalsIgnoreCase(reqScheme))
+                                && org.telegram.vpnbypass.core.parser.OutboundNodeValidator.isForbiddenTargetHost(reqHost)) {
+                            return new WebResourceResponse(
+                                    "text/plain",
+                                    "utf-8",
+                                    403,
+                                    "Forbidden",
+                                    java.util.Collections.emptyMap(),
+                                    new java.io.ByteArrayInputStream(new byte[0])
+                            );
+                        }
+                    }
                     if (isTonsite(url)) {
                         d("proxying ton");
                         return proxyTON("GET", url, null);
@@ -4722,7 +4756,8 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
                         newWebView.setWebViewClient(new WebViewClient() {
                             @Override
                             public void onReceivedHttpAuthRequest(WebView view, HttpAuthHandler handler, String host, String realm) {
-                                if (VpnBypassController.getInstance().handleWebViewHttpAuth(host, handler::proceed)) {
+                                String pageUrl = view != null ? view.getUrl() : null;
+                                if (VpnBypassController.getInstance().handleWebViewHttpAuth(host, pageUrl, handler::proceed)) {
                                     return;
                                 }
                                 super.onReceivedHttpAuthRequest(view, handler, host, realm);

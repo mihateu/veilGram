@@ -42,6 +42,7 @@ APPROVED_UPSTREAM_HOOKS = {
     "TMessagesProj/jni/voip/CMakeLists.txt",
     "TMessagesProj/jni/voip/org_telegram_messenger_voip_Instance.cpp",
     "TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java",
+    "TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java",
     "TMessagesProj/src/main/java/org/telegram/messenger/PushListenerController.java",
     "TMessagesProj/src/main/java/org/telegram/messenger/ScreenReceiver.java",
     "TMessagesProj/src/main/java/org/telegram/messenger/voip/Instance.java",
@@ -53,6 +54,7 @@ APPROVED_UPSTREAM_HOOKS = {
     "TMessagesProj/src/main/java/org/telegram/ui/ProxyListActivity.java",
     "TMessagesProj/src/main/java/org/telegram/ui/web/BotWebViewContainer.java",
     "TMessagesProj_AppHuawei/agconnect-services.json",
+    "TMessagesProj_AppHuawei/build.gradle",
     "TMessagesProj_AppHuawei/google-services.json",
     "TMessagesProj_AppHuawei/src/main/java/org/telegram/messenger/HuaweiApplicationLoader.java",
 }

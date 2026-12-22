@@ -89,7 +89,8 @@
 export TELEGRAM_APP_ID="12345678"
 export TELEGRAM_APP_HASH="0123456789abcdef0123456789abcdef"
 
-# Для продакшен-подписи положите свой keystore в TMessagesProj/config/release.keystore и задайте:
+# Для продакшен-подписи укажите RELEASE_KEYSTORE_PATH на приватный keystore вне репозитория (или положите в TMessagesProj/config/release.keystore) и задайте:
+# export RELEASE_KEYSTORE_PATH="/path/to/private-release.keystore"
 # export RELEASE_STORE_PASSWORD="..."
 # export RELEASE_KEY_ALIAS="..."
 # export RELEASE_KEY_PASSWORD="..."
@@ -101,9 +102,7 @@ export TELEGRAM_APP_HASH="0123456789abcdef0123456789abcdef"
 ./scripts/build-local.sh --docker
 ```
 
-Готовый APK будет экспортирован в каталог `build-out/`.
-
-> **Предупреждение безопасности:** параметры, передаваемые через `docker build --build-arg` (`TELEGRAM_APP_ID`, `TELEGRAM_APP_HASH`, пароли keystore), сохраняются в метаданных слоёв локального образа (`docker history`). Не публикуйте локально собранный Docker-образ в публичные или общие registry.
+Готовый APK экспортируется в каталог `build-out/` через Docker BuildKit (`--target export`), а секреты (`TELEGRAM_APP_ID`, `TELEGRAM_APP_HASH`, пароли и `RELEASE_KEYSTORE_PATH`) передаются через `--secret`-монтирование BuildKit и не попадают в слои образа или `docker history`.
 
 ### Способ 3 — Локальная сборка
 
@@ -120,7 +119,7 @@ export TELEGRAM_APP_HASH="0123456789abcdef0123456789abcdef"
 1. Клонируйте репозиторий вместе с подмодулями:
    ```bash
    git clone --recursive <URL_репозитория>
-   cd tg-app
+   cd veilGram
    ```
 2. Создайте файл `local.secrets.env` в корне репозитория и ограничьте доступ к нему:
    ```bash

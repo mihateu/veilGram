@@ -32,14 +32,24 @@ public final class XrayConfigSynthesizer {
             "169.254.0.0/16",
             "100.64.0.0/10",
             "0.0.0.0/8",
+            "224.0.0.0/4",
+            "240.0.0.0/4",
             "::1/128",
             "fc00::/7",
-            "fe80::/10"
+            "fe80::/10",
+            "ff00::/8",
+            "64:ff9b::/96",
+            "::ffff:0:0/96"
     ));
 
     private static final List<String> PRIVATE_DOMAINS = Collections.unmodifiableList(Arrays.asList(
             "localhost",
-            "domain:local"
+            "domain:local",
+            "home.arpa",
+            "domain:home.arpa",
+            "domain:lan",
+            "domain:internal",
+            "domain:localdomain"
     ));
 
     private static final Set<String> XHTTP_EXTRA_WHITELIST = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(

@@ -68,7 +68,28 @@ public final class SafeLogger {
     }
 
     public static void error(String tag, String msg, Throwable t) {
-        sink.log("ERROR", tag, redact(msg), t);
+        String fullMsg = redact(msg) + (t != null ? " | " + redactThrowable(t) : "");
+        sink.log("ERROR", tag, fullMsg, null);
+    }
+
+    public static String redactThrowable(Throwable t) {
+        if (t == null) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        Throwable cur = t;
+        int depth = 0;
+        while (cur != null && depth < 6) {
+            if (depth > 0) {
+                sb.append(" <- ");
+            }
+            sb.append(cur.getClass().getSimpleName())
+                    .append(": ")
+                    .append(redact(cur.getMessage()));
+            cur = cur.getCause();
+            depth++;
+        }
+        return sb.toString();
     }
 
     public static String redact(String message) {
@@ -101,10 +122,16 @@ public final class SafeLogger {
         while (m.find()) {
             String url = m.group();
             String lower = url.toLowerCase(Locale.ROOT);
-            if (lower.contains("/sub/")
+            int schemeEnd = url.indexOf("://");
+            int hostStart = schemeEnd >= 0 ? schemeEnd + 3 : 0;
+            int slashIdx = url.indexOf('/', hostStart);
+            int queryIdx = url.indexOf('?', hostStart);
+            boolean hasNonRootPathOrQuery = queryIdx >= 0
+                    || (slashIdx >= 0 && slashIdx < url.length() - 1);
+            if (hasNonRootPathOrQuery
+                    || lower.contains("/sub/")
                     || lower.contains("subscribe")
-                    || lower.contains("token=")
-                    || lower.contains("?")) {
+                    || lower.contains("token=")) {
                 m.appendReplacement(sb, "[REDACTED_URL]");
             } else {
                 m.appendReplacement(sb, Matcher.quoteReplacement(url));

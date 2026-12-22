@@ -163,15 +163,15 @@ A single universal APK is built from `:TMessagesProj_AppHuawei` (`afatRelease`, 
 
 1. **`APP_ID` and `APP_HASH` (`local.secrets.env` + native C++ obfuscation without editing `BuildVars.java`):**
    Register your own application at <https://my.telegram.org>, write `TELEGRAM_APP_ID` and `TELEGRAM_APP_HASH` to `local.secrets.env` in the repository root (`chmod 600 local.secrets.env`), and generate the native header with `python3 tools/gen_native_credentials.py` (invoked automatically by `scripts/build-local.sh`, `Dockerfile.build`, and CI). The script writes XOR/rotated-obfuscated credentials into `TMessagesProj/jni/voip/VpnApiCredentialsGenerated.h` (excluded via `.gitignore` and `.dockerignore`), leaving tracked `BuildVars.java` untouched. For GitHub Actions, configure the `TELEGRAM_APP_ID` and `TELEGRAM_APP_HASH` repository secrets.
-2. **APK signing key (`TMessagesProj/config/release.keystore`):**
-   Generate a permanent release keystore (losing this keystore makes in-place APK upgrades impossible without uninstalling first):
+2. **APK signing key (`RELEASE_KEYSTORE_PATH`, fallback `TMessagesProj/config/release.keystore`):**
+   Generate a permanent release keystore outside the tracked repository (losing this keystore makes in-place APK upgrades impossible without uninstalling first):
    ```bash
    keytool -genkeypair -v \
-     -keystore TMessagesProj/config/release.keystore \
+     -keystore /path/to/private-release.keystore \
      -alias my-release-key \
      -keyalg RSA -keysize 2048 -validity 10000
    ```
-   Provide the passwords and alias via `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and `RELEASE_KEY_PASSWORD` (or GitHub Actions secrets `RELEASE_KEYSTORE_B64`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD`).
+   Point `RELEASE_KEYSTORE_PATH` to your keystore and provide passwords/alias via `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and `RELEASE_KEY_PASSWORD` (or GitHub Actions secrets `RELEASE_KEYSTORE_B64`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD`). Note that `*.keystore` is excluded by `.gitignore` and `.dockerignore`.
 3. **Firebase (`TMessagesProj_AppHuawei/google-services.json`) and Huawei (`TMessagesProj_AppHuawei/agconnect-services.json`):**
    - For FCM push notifications to work with your `APP_PACKAGE` (default `io.github.mihateu.veilgram`) and signing certificate SHA-256, replace `google-services.json` with the file from Firebase Console (`GOOGLE_SERVICES_JSON_B64` in CI).
    - For HMS push notifications on Huawei devices without GMS, update `agconnect-services.json` from AppGallery Connect (`AGCONNECT_SERVICES_JSON_B64`).
@@ -190,9 +190,10 @@ A single universal APK is built from `:TMessagesProj_AppHuawei` (`afatRelease`, 
 ```bash
 export VPN_OPERATOR_PUBKEY_HEX="<64_hex_from_sub_admin_init>"
 export VPN_MANIFEST_MIRRORS="https://cdn1.example.com/manifest.json,https://cdn2.example.com/manifest.json"
-# Optional:
+# Optional (passed securely via BuildKit --secret mounts):
 export TELEGRAM_APP_ID="12345678"
 export TELEGRAM_APP_HASH="0123456789abcdef0123456789abcdef"
+export RELEASE_KEYSTORE_PATH="/path/to/private-release.keystore"
 export RELEASE_STORE_PASSWORD="..."
 export RELEASE_KEY_ALIAS="..."
 export RELEASE_KEY_PASSWORD="..."
@@ -200,7 +201,7 @@ export RELEASE_KEY_PASSWORD="..."
 ./scripts/build-local.sh --docker
 ```
 
-The built APK appears in `build-out/`.
+The built APK is exported directly to `build-out/` via BuildKit `--target export --output type=local,dest=build-out`.
 
 ### 6.2. Locally (Without Docker)
 

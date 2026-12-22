@@ -3,7 +3,11 @@ package org.telegram.vpnbypass.core.parser;
 import org.telegram.vpnbypass.core.model.OutboundNode;
 import org.telegram.vpnbypass.core.util.Base64Compat;
 
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -11,6 +15,16 @@ import java.util.regex.Pattern;
  * Rejects invalid ports, malformed credentials/parameters, and SSRF/private/LAN target hosts.
  */
 public final class OutboundNodeValidator {
+
+    private static final Set<String> ALLOWED_SHADOWSOCKS_CIPHERS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "aes-128-gcm",
+            "aes-256-gcm",
+            "chacha20-ietf-poly1305",
+            "xchacha20-ietf-poly1305",
+            "2022-blake3-aes-128-gcm",
+            "2022-blake3-aes-256-gcm",
+            "2022-blake3-chacha20-poly1305"
+    )));
 
     private static final Pattern HOST_LABEL_PATTERN = Pattern.compile("^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$");
     private static final Pattern TLD_PATTERN = Pattern.compile("^(?:[A-Za-z]{2,63}|xn--[A-Za-z0-9-]{2,59})$");
@@ -67,21 +81,27 @@ public final class OutboundNodeValidator {
 
         switch (node.getProtocol()) {
             case VLESS:
-                if (isEmptyOrControl(node.getCredential())) {
+                if (isEmptyOrControl(node.getCredential())
+                        || node.getSecurity() == OutboundNode.Security.NONE) {
                     return false;
                 }
                 return isValidVlessFlow(node);
 
             case VMESS:
-                return !isEmptyOrControl(node.getCredential()) && node.getAlterId() == 0;
+                if (isEmptyOrControl(node.getCredential()) || node.getAlterId() != 0) {
+                    return false;
+                }
+                String vmessCipher = node.getCipher() != null ? node.getCipher().trim().toLowerCase(Locale.ROOT) : "";
+                return !"none".equals(vmessCipher) && !"zero".equals(vmessCipher);
 
             case TROJAN:
-                return !isEmptyOrControl(node.getCredential());
+                return !isEmptyOrControl(node.getCredential())
+                        && node.getSecurity() != OutboundNode.Security.NONE;
 
             case SHADOWSOCKS:
                 return !isEmptyOrControl(node.getCredential())
                         && !isEmptyOrControl(node.getCipher())
-                        && !"none".equalsIgnoreCase(node.getCipher());
+                        && ALLOWED_SHADOWSOCKS_CIPHERS.contains(node.getCipher().trim().toLowerCase(Locale.ROOT));
 
             case HYSTERIA2:
                 if (isEmptyOrControl(node.getCredential())

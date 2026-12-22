@@ -49,13 +49,15 @@ export CGO_ENABLED=1
 GOPATH_BIN="$(go env GOPATH)/bin"
 export PATH="${GOPATH_BIN}:${PATH}"
 
+GOMOBILE_VERSION="v0.0.0-20261210021432-8278c22f72ca"
+
 if ! command -v gomobile >/dev/null 2>&1; then
-    echo "[build-libxray] Installing golang.org/x/mobile/cmd/gomobile..."
-    go install golang.org/x/mobile/cmd/gomobile@latest
+    echo "[build-libxray] Installing golang.org/x/mobile/cmd/gomobile@${GOMOBILE_VERSION}..."
+    go install "golang.org/x/mobile/cmd/gomobile@${GOMOBILE_VERSION}"
 fi
 if ! command -v gobind >/dev/null 2>&1; then
-    echo "[build-libxray] Installing golang.org/x/mobile/cmd/gobind..."
-    go install golang.org/x/mobile/cmd/gobind@latest
+    echo "[build-libxray] Installing golang.org/x/mobile/cmd/gobind@${GOMOBILE_VERSION}..."
+    go install "golang.org/x/mobile/cmd/gobind@${GOMOBILE_VERSION}"
 fi
 
 echo "[build-libxray] Using Go ${GO_VER_RAW}, NDK ${ANDROID_NDK_HOME}"
@@ -65,7 +67,7 @@ mkdir -p "${OUT_DIR}"
 pushd "${GO_XRAY_DIR}" >/dev/null
 go mod download
 if ! grep -q "golang.org/x/mobile/bind" go.mod 2>/dev/null; then
-    go get golang.org/x/mobile/bind@latest
+    go get "golang.org/x/mobile/bind@${GOMOBILE_VERSION}"
 fi
 gomobile bind -v \
     -target=android/arm64,android/arm,android/386,android/amd64 \

@@ -191,9 +191,7 @@ public final class VpnBypassController {
             this.appContext = context.getApplicationContext();
             this.callbacks = platformCallbacks;
             SafeLogger.setSink((level, tag, message, throwable) -> {
-                String safeErr = (throwable != null && throwable.getMessage() != null)
-                        ? SafeLogger.redact(throwable.getMessage())
-                        : null;
+                String safeErr = throwable != null ? SafeLogger.redactThrowable(throwable) : null;
                 platformCallbacks.log(level, tag, message, safeErr);
             });
 
@@ -617,7 +615,15 @@ public final class VpnBypassController {
     }
 
     public boolean handleWebViewHttpAuth(String host, WebViewProxyBridge.AuthProceedCallback proceed) {
-        return WebViewProxyBridge.handleHttpAuth(host, activeSessionCredentials, proceed);
+        return handleWebViewHttpAuth(host, null, proceed);
+    }
+
+    public boolean handleWebViewHttpAuth(
+            String host,
+            String currentPageUrl,
+            WebViewProxyBridge.AuthProceedCallback proceed
+    ) {
+        return WebViewProxyBridge.handleHttpAuth(host, currentPageUrl, activeSessionCredentials, proceed);
     }
 
     private void enableHttpInboundOnRunningTunnel(long expectedGen) {
@@ -928,14 +934,20 @@ public final class VpnBypassController {
                 VpnBypassBuildConfig.DEFAULT_MANIFEST_MIRRORS
         );
 
+        SessionCredentials proxyCreds = activeSessionCredentials;
+        boolean allowDirectFallback = !(silentOnTransientError && proxyCreds != null);
+
         boolean manifestSignatureRejected = false;
         if (!mirrors.isEmpty() && VpnBypassBuildConfig.hasConfiguredOperatorPubKey()) {
             try {
                 byte[] manifestBytes = fetcher.fetchBytes(
                         mirrors,
-                        activeSessionCredentials,
+                        proxyCreds,
                         MANIFEST_FETCH_TIMEOUT_MS,
-                        CensorshipResistantFetcher.MAX_PAYLOAD_BYTES
+                        CensorshipResistantFetcher.MAX_PAYLOAD_BYTES,
+                        null,
+                        Collections.<String, String>emptyMap(),
+                        allowDirectFallback
                 );
                 SignedManifestVerifier.ManifestSlotResult slot = SignedManifestVerifier.verifyAndDecryptSlot(
                         new String(manifestBytes, StandardCharsets.UTF_8),
@@ -1004,11 +1016,12 @@ public final class VpnBypassController {
             try {
                 byte[] subBytes = fetcher.fetchBytes(
                         subUrls,
-                        activeSessionCredentials,
+                        proxyCreds,
                         SUBSCRIPTION_FETCH_TIMEOUT_MS,
                         SubscriptionParser.MAX_PAYLOAD_BYTES,
                         profile.userAgent,
-                        profile.headers
+                        profile.headers,
+                        allowDirectFallback
                 );
                 List<OutboundNode> parsed = SubscriptionParser.parse(subBytes);
                 List<OutboundNode> validated = new ArrayList<>(parsed.size());

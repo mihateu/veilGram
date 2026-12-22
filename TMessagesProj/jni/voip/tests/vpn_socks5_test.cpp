@@ -27,6 +27,7 @@ enum class BindReplyMode {
     ZeroIpv4,
     ZeroIpv6,
     LoopbackIpv4,
+    NonLoopbackIpv4,
 };
 
 bool RecvExact(int fd, uint8_t* dst, size_t len) {
@@ -315,6 +316,8 @@ private:
                 reply = {0x05, 0x00, 0x00, 0x01};
                 if (mode_ == BindReplyMode::ZeroIpv4) {
                     reply.insert(reply.end(), {0, 0, 0, 0});
+                } else if (mode_ == BindReplyMode::NonLoopbackIpv4) {
+                    reply.insert(reply.end(), {192, 168, 1, 50});
                 } else {
                     reply.insert(reply.end(), {127, 0, 0, 1});
                 }
@@ -925,6 +928,25 @@ TEST(InstallProxiedStaticThreadsIdempotent) {
     tgvpn::InstallProxiedStaticThreads();
     auto second = tgcalls::StaticThreads::getThreads();
     EXPECT_EQ(first.get(), second.get());
+}
+
+TEST(UdpAssociateRejectsNonLoopbackRelayBindAddress) {
+    MockSocks5Server server("u_bad", "p_bad", BindReplyMode::NonLoopbackIpv4);
+    EXPECT_TRUE(server.Start());
+
+    tgvpn::Socks5Config cfg;
+    cfg.bypassEnabled = true;
+    cfg.failClosed = false;
+    cfg.host = "127.0.0.1";
+    cfg.port = server.port();
+    cfg.username = "u_bad";
+    cfg.password = "p_bad";
+
+    auto assoc = tgvpn::VpnSocks5Transport::OpenUdpAssociateSession(cfg, 3000);
+    EXPECT_FALSE(assoc.session.IsValid());
+    EXPECT_EQ(EACCES, assoc.errNo);
+
+    server.Stop();
 }
 
 int main() {

@@ -163,15 +163,15 @@ python3 tools/sub-admin/sub_admin.py build-manifest \
 
 1. **`APP_ID` и `APP_HASH` (`local.secrets.env` + нативная C++ обфускация, без правки `BuildVars.java`):**
    Зарегистрируйте собственное приложение на <https://my.telegram.org>, запишите `TELEGRAM_APP_ID` и `TELEGRAM_APP_HASH` в файл `local.secrets.env` в корне репозитория (`chmod 600 local.secrets.env`) и сгенерируйте нативный заголовок командой `python3 tools/gen_native_credentials.py` (вызывается автоматически в `scripts/build-local.sh`, `Dockerfile.build` и CI). Скрипт компилирует XOR/rotated-обфусцированные учётные данные в `TMessagesProj/jni/voip/VpnApiCredentialsGenerated.h` (в `.gitignore` и `.dockerignore`), не затрагивая отслеживаемый `BuildVars.java`. Для GitHub Actions задайте секреты репозитория `TELEGRAM_APP_ID` и `TELEGRAM_APP_HASH`.
-2. **Ключ подписи APK (`TMessagesProj/config/release.keystore`):**
-   Сгенерируйте постоянный релизный keystore (утеря keystore сделает невозможным обновление APK поверх установленной версии без переустановки):
+2. **Ключ подписи APK (`RELEASE_KEYSTORE_PATH`, по умолчанию `TMessagesProj/config/release.keystore`):**
+   Сгенерируйте постоянный релизный keystore вне отслеживаемого репозитория (утеря keystore сделает невозможным обновление APK поверх установленной версии без переустановки):
    ```bash
    keytool -genkeypair -v \
-     -keystore TMessagesProj/config/release.keystore \
+     -keystore /path/to/private-release.keystore \
      -alias my-release-key \
      -keyalg RSA -keysize 2048 -validity 10000
    ```
-   Укажите пароли и alias через переменные окружения `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD` (или секреты GitHub Actions `RELEASE_KEYSTORE_B64`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD`).
+   Укажите путь в `RELEASE_KEYSTORE_PATH`, а пароли и alias — через `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD` (или секреты GitHub Actions `RELEASE_KEYSTORE_B64`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD`). Файлы `*.keystore` исключены через `.gitignore` и `.dockerignore`.
 3. **Firebase (`TMessagesProj_AppHuawei/google-services.json`) и Huawei (`TMessagesProj_AppHuawei/agconnect-services.json`):**
    - Для работы FCM-пушей со своим `APP_PACKAGE` (по умолчанию `io.github.mihateu.veilgram`) и SHA-256 подписи замените `google-services.json` из Firebase Console (секрет `GOOGLE_SERVICES_JSON_B64` в CI).
    - Для HMS-пушей на устройствах Huawei без GMS обновите `agconnect-services.json` из AppGallery Connect (секрет `AGCONNECT_SERVICES_JSON_B64`).
@@ -190,9 +190,10 @@ python3 tools/sub-admin/sub_admin.py build-manifest \
 ```bash
 export VPN_OPERATOR_PUBKEY_HEX="<64_hex_из_sub_admin_init>"
 export VPN_MANIFEST_MIRRORS="https://cdn1.example.com/manifest.json,https://cdn2.example.com/manifest.json"
-# Опционально:
+# Опционально (передаются безопасно через BuildKit --secret):
 export TELEGRAM_APP_ID="12345678"
 export TELEGRAM_APP_HASH="0123456789abcdef0123456789abcdef"
+export RELEASE_KEYSTORE_PATH="/path/to/private-release.keystore"
 export RELEASE_STORE_PASSWORD="..."
 export RELEASE_KEY_ALIAS="..."
 export RELEASE_KEY_PASSWORD="..."
@@ -200,7 +201,7 @@ export RELEASE_KEY_PASSWORD="..."
 ./scripts/build-local.sh --docker
 ```
 
-Готовый APK появится в каталоге `build-out/`.
+Готовый APK экспортируется напрямую в `build-out/` через BuildKit (`--target export --output type=local,dest=build-out`).
 
 ### 6.2. На локальной машине (без Docker)
 

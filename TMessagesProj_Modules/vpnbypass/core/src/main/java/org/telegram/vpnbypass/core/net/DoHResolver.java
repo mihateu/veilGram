@@ -40,16 +40,22 @@ public final class DoHResolver {
     ));
 
     private final List<String> endpoints;
+    private final boolean allowLoopbackForTest;
 
     public DoHResolver() {
-        this(DEFAULT_ENDPOINTS);
+        this(DEFAULT_ENDPOINTS, false);
     }
 
     public DoHResolver(List<String> endpoints) {
+        this(endpoints, false);
+    }
+
+    DoHResolver(List<String> endpoints, boolean allowLoopbackForTest) {
         if (endpoints == null || endpoints.isEmpty()) {
             throw new IllegalArgumentException("DoH endpoints must not be empty");
         }
         this.endpoints = Collections.unmodifiableList(new ArrayList<>(endpoints));
+        this.allowLoopbackForTest = allowLoopbackForTest;
     }
 
     /**
@@ -66,13 +72,22 @@ public final class DoHResolver {
         }
         if (IPAddress.isValid(host)) {
             try {
-                return Collections.singletonList(InetAddress.getByName(host));
+                InetAddress addr = InetAddress.getByName(host);
+                if (OutboundNodeValidator.isForbiddenTargetHost(host)) {
+                    if (allowLoopbackForTest && addr.isLoopbackAddress()) {
+                        return Collections.singletonList(addr);
+                    }
+                    return Collections.emptyList();
+                }
+                return Collections.singletonList(addr);
             } catch (UnknownHostException e) {
                 return Collections.emptyList();
             }
         }
         if ("localhost".equalsIgnoreCase(host)) {
-            return Collections.singletonList(InetAddress.getLoopbackAddress());
+            return allowLoopbackForTest
+                    ? Collections.singletonList(InetAddress.getLoopbackAddress())
+                    : Collections.emptyList();
         }
 
         int effectiveTimeout = timeoutMs > 0 ? timeoutMs : 5000;

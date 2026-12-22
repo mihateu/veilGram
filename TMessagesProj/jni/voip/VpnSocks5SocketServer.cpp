@@ -286,6 +286,14 @@ public:
             err_ = inner_->GetError();
             return -1;
         }
+        if (udpSession_.IsValid()) {
+            const std::string srcRelayHost = ExtractTargetHost(rawRecv.source_address);
+            if (srcRelayHost != udpSession_.relayHost() ||
+                rawRecv.source_address.port() != udpSession_.relayPort()) {
+                err_ = EAGAIN;
+                return -1;
+            }
+        }
         if (n == 0 && rawBuf.empty()) {
             return 0;
         }

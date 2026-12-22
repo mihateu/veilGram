@@ -163,8 +163,8 @@ public final class ActivationCredential {
             throw new IllegalArgumentException("URL must include scheme and host");
         }
         String lower = scheme.toLowerCase(Locale.ROOT);
-        if (!"http".equals(lower) && !"https".equals(lower)) {
-            throw new IllegalArgumentException("Unsupported URL scheme: " + scheme);
+        if (!"https".equals(lower)) {
+            throw new IllegalArgumentException("Unsupported URL scheme (HTTPS required): " + scheme);
         }
     }
 

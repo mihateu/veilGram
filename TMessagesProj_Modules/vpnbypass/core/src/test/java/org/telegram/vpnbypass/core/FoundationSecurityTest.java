@@ -74,15 +74,38 @@ public class FoundationSecurityTest {
         assertFalse(redacted.contains("mysecretvalue"));
 
         List<String> captured = new ArrayList<>();
-        SafeLogger.setSink((level, tag, message, t) -> captured.add(level + ":" + tag + ":" + message));
+        List<Throwable> capturedThrowables = new ArrayList<>();
+        SafeLogger.setSink((level, tag, message, t) -> {
+            captured.add(level + ":" + tag + ":" + message);
+            capturedThrowables.add(t);
+        });
         SafeLogger.info("Core", "vless://abc@8.8.8.8:443");
         SafeLogger.warn("Core", "https://panel.example.com/sub/abc123");
-        SafeLogger.error("Core", "ip 8.8.4.4", new RuntimeException("boom"));
+        SafeLogger.error("Core", "ip 8.8.4.4", new RuntimeException("boom https://panel.tld/a8f92c1e",
+                new IllegalStateException("cause 203.0.113.5")));
 
         assertEquals(3, captured.size());
         assertFalse(captured.get(0).contains("8.8.8.8"));
         assertTrue(captured.get(1).contains("[REDACTED_URL]"));
         assertTrue(captured.get(2).contains("[REDACTED_IP]"));
+        assertTrue(captured.get(2).contains("RuntimeException: boom [REDACTED_URL] <- IllegalStateException: cause [REDACTED_IP]"));
+        assertFalse(captured.get(2).contains("a8f92c1e"));
+        assertFalse(captured.get(2).contains("203.0.113.5"));
+        assertEquals(null, capturedThrowables.get(2));
+
+        // Non-root paths without /sub/ are also redacted, while root host is preserved
+        assertEquals("[REDACTED_URL]", SafeLogger.redact("https://panel.tld/a8f92c1e"));
+        assertEquals("https://panel.tld/", SafeLogger.redact("https://panel.tld/"));
+
+        // Cause chain bounded to 6 levels
+        Throwable chain = new IllegalArgumentException("level7");
+        for (int i = 6; i >= 1; i--) {
+            chain = new RuntimeException("level" + i, chain);
+        }
+        String redactedChain = SafeLogger.redactThrowable(chain);
+        assertTrue(redactedChain.contains("level1"));
+        assertTrue(redactedChain.contains("level6"));
+        assertFalse(redactedChain.contains("level7"));
     }
 
     @Test

@@ -87,56 +87,87 @@ public final class AndroidKeystoreVault {
 
     private final File vaultFile;
     private final File vaultTempFile;
+    private final File legacyVaultFile;
+    private final File legacyVaultTempFile;
     private final Object lock = new Object();
 
     public AndroidKeystoreVault(Context context) {
         Context appContext = context.getApplicationContext();
         File filesDir = appContext.getFilesDir();
-        this.vaultFile = new File(filesDir, VAULT_FILE_NAME);
-        this.vaultTempFile = new File(filesDir, VAULT_TMP_NAME);
+        File noBackupDir = appContext.getNoBackupFilesDir();
+        File storageDir = noBackupDir != null ? noBackupDir : filesDir;
+        this.vaultFile = new File(storageDir, VAULT_FILE_NAME);
+        this.vaultTempFile = new File(storageDir, VAULT_TMP_NAME);
+        if (noBackupDir != null && filesDir != null && !noBackupDir.equals(filesDir)) {
+            this.legacyVaultFile = new File(filesDir, VAULT_FILE_NAME);
+            this.legacyVaultTempFile = new File(filesDir, VAULT_TMP_NAME);
+        } else {
+            this.legacyVaultFile = null;
+            this.legacyVaultTempFile = null;
+        }
     }
 
     public VaultData load() {
         synchronized (lock) {
-            if (!vaultFile.exists()) {
-                return new VaultData();
+            if (vaultFile.exists()) {
+                VaultData loaded = decryptVaultFileLocked(vaultFile);
+                if (loaded == null) {
+                    wipeFileLocked();
+                    return new VaultData();
+                }
+                wipeLegacyFilesLocked();
+                return loaded;
             }
-            byte[] plaintext = null;
-            try {
-                byte[] fileBytes = readFileBytes(vaultFile);
-                if (fileBytes.length < 3) {
-                    wipeFileLocked();
+            if (legacyVaultFile != null && legacyVaultFile.exists()) {
+                VaultData migrated = decryptVaultFileLocked(legacyVaultFile);
+                if (migrated == null) {
+                    wipeLegacyFilesLocked();
                     return new VaultData();
                 }
-                int version = fileBytes[0] & 0xFF;
-                int ivLen = fileBytes[1] & 0xFF;
-                if (version != VAULT_FORMAT_VERSION || ivLen <= 0 || ivLen > 32
-                        || fileBytes.length <= 2 + ivLen) {
-                    SafeLogger.warn(TAG, "Invalid vault header; resetting vault");
-                    wipeFileLocked();
-                    return new VaultData();
+                try {
+                    save(migrated);
+                    wipeLegacyFilesLocked();
+                } catch (IOException e) {
+                    SafeLogger.error(TAG, "Failed to migrate vault to noBackupFilesDir", e);
                 }
-                byte[] iv = Arrays.copyOfRange(fileBytes, 2, 2 + ivLen);
-                byte[] ciphertext = Arrays.copyOfRange(fileBytes, 2 + ivLen, fileBytes.length);
+                return migrated;
+            }
+            return new VaultData();
+        }
+    }
 
-                SecretKey key = getOrCreateSecretKeyLocked(false);
-                if (key == null) {
-                    SafeLogger.warn(TAG, "Vault KeyStore key missing; resetting vault");
-                    wipeFileLocked();
-                    return new VaultData();
-                }
-                Cipher cipher = Cipher.getInstance(CIPHER_TRANSFORMATION);
-                cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_BITS, iv));
-                plaintext = cipher.doFinal(ciphertext);
-                return deserializeVaultData(new String(plaintext, StandardCharsets.UTF_8));
-            } catch (GeneralSecurityException | IOException | RuntimeException e) {
-                SafeLogger.error(TAG, "Failed to decrypt vault; wiping corrupted state", e);
-                wipeFileLocked();
-                return new VaultData();
-            } finally {
-                if (plaintext != null) {
-                    Arrays.fill(plaintext, (byte) 0);
-                }
+    private VaultData decryptVaultFileLocked(File sourceFile) {
+        byte[] plaintext = null;
+        try {
+            byte[] fileBytes = readFileBytes(sourceFile);
+            if (fileBytes.length < 3) {
+                return null;
+            }
+            int version = fileBytes[0] & 0xFF;
+            int ivLen = fileBytes[1] & 0xFF;
+            if (version != VAULT_FORMAT_VERSION || ivLen <= 0 || ivLen > 32
+                    || fileBytes.length <= 2 + ivLen) {
+                SafeLogger.warn(TAG, "Invalid vault header; resetting vault");
+                return null;
+            }
+            byte[] iv = Arrays.copyOfRange(fileBytes, 2, 2 + ivLen);
+            byte[] ciphertext = Arrays.copyOfRange(fileBytes, 2 + ivLen, fileBytes.length);
+
+            SecretKey key = getOrCreateSecretKeyLocked(false);
+            if (key == null) {
+                SafeLogger.warn(TAG, "Vault KeyStore key missing; resetting vault");
+                return null;
+            }
+            Cipher cipher = Cipher.getInstance(CIPHER_TRANSFORMATION);
+            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_BITS, iv));
+            plaintext = cipher.doFinal(ciphertext);
+            return deserializeVaultData(new String(plaintext, StandardCharsets.UTF_8));
+        } catch (GeneralSecurityException | IOException | RuntimeException e) {
+            SafeLogger.error(TAG, "Failed to decrypt vault; wiping corrupted state", e);
+            return null;
+        } finally {
+            if (plaintext != null) {
+                Arrays.fill(plaintext, (byte) 0);
             }
         }
     }
@@ -173,6 +204,7 @@ public final class AndroidKeystoreVault {
     public void wipeAll() {
         synchronized (lock) {
             wipeFileLocked();
+            wipeLegacyFilesLocked();
             try {
                 KeyStore keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER);
                 keyStore.load(null);
@@ -215,6 +247,11 @@ public final class AndroidKeystoreVault {
     private void wipeFileLocked() {
         overwriteAndDelete(vaultTempFile);
         overwriteAndDelete(vaultFile);
+    }
+
+    private void wipeLegacyFilesLocked() {
+        overwriteAndDelete(legacyVaultTempFile);
+        overwriteAndDelete(legacyVaultFile);
     }
 
     private static void overwriteAndDelete(File file) {

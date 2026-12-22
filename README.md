@@ -89,7 +89,8 @@ Uses [`Dockerfile.build`](Dockerfile.build) (JDK 17, Go 1.26, `gomobile`, Gradle
 export TELEGRAM_APP_ID="12345678"
 export TELEGRAM_APP_HASH="0123456789abcdef0123456789abcdef"
 
-# For production signing, place your keystore at TMessagesProj/config/release.keystore and set:
+# For production signing, point RELEASE_KEYSTORE_PATH to a private keystore outside the repo (or TMessagesProj/config/release.keystore) and set:
+# export RELEASE_KEYSTORE_PATH="/path/to/private-release.keystore"
 # export RELEASE_STORE_PASSWORD="..."
 # export RELEASE_KEY_ALIAS="..."
 # export RELEASE_KEY_PASSWORD="..."
@@ -101,9 +102,7 @@ export TELEGRAM_APP_HASH="0123456789abcdef0123456789abcdef"
 ./scripts/build-local.sh --docker
 ```
 
-The built APK is exported to `build-out/`.
-
-> **Security warning:** Values passed via `docker build --build-arg` (`TELEGRAM_APP_ID`, `TELEGRAM_APP_HASH`, keystore passwords) remain recorded in local image layer metadata (`docker history`). Never push a locally built Docker image to a public or shared registry.
+The built APK is exported to `build-out/` via Docker BuildKit (`--target export`), and secrets (`TELEGRAM_APP_ID`, `TELEGRAM_APP_HASH`, keystore credentials, and `RELEASE_KEYSTORE_PATH`) are passed via BuildKit `--secret` mounts so they are not baked into image layers or `docker history`.
 
 ### Method 3 — Local Build
 
@@ -120,7 +119,7 @@ The built APK is exported to `build-out/`.
 1. Clone the repository with submodules:
    ```bash
    git clone --recursive <repository_URL>
-   cd tg-app
+   cd veilGram
    ```
 2. Create `local.secrets.env` in the repository root and restrict its permissions:
    ```bash

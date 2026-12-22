@@ -68,7 +68,7 @@ public class CensorshipResistantFetcherTest {
             String url1 = "http://127.0.0.1:" + failingMirror.getAddress().getPort() + "/manifest.json";
             String url2 = "http://127.0.0.1:" + healthyMirror.getAddress().getPort() + "/manifest.json";
 
-            CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher();
+            CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher(true);
             byte[] actual = fetcher.fetchBytes(List.of(url1, url2), null, 3000, 2 * 1024 * 1024);
             assertArrayEquals(expectedPayload, actual);
         } finally {
@@ -99,7 +99,7 @@ public class CensorshipResistantFetcherTest {
         server.start();
 
         try {
-            CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher();
+            CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher(true);
             String urlContentLength = "http://127.0.0.1:" + server.getAddress().getPort() + "/huge.json";
             String urlChunked = "http://127.0.0.1:" + server.getAddress().getPort() + "/huge-chunked.json";
 
@@ -149,7 +149,7 @@ public class CensorshipResistantFetcherTest {
             acceptThread.start();
 
             String targetUrl = "http://127.0.0.1:" + target.getAddress().getPort() + "/sub";
-            CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher();
+            CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher(true);
 
             // 1. Valid SOCKS5 proxy -> routes through authenticated proxy
             byte[] viaProxy = fetcher.fetchBytes(List.of(targetUrl), validCreds, 3000, 1024 * 1024);
@@ -199,7 +199,7 @@ public class CensorshipResistantFetcherTest {
 
         try {
             String endpoint = "http://127.0.0.1:" + dohServer.getAddress().getPort() + "/dns-query";
-            DoHResolver resolver = new DoHResolver(List.of(endpoint));
+            DoHResolver resolver = new DoHResolver(List.of(endpoint), true);
 
             List<InetAddress> resolved = resolver.resolve("mirror.example.invalid", 3000);
             assertEquals(1, resolved.size());
@@ -237,7 +237,7 @@ public class CensorshipResistantFetcherTest {
 
         try {
             String endpoint = "http://127.0.0.1:" + dohServer.getAddress().getPort() + "/dns-query";
-            DoHResolver resolver = new DoHResolver(List.of(endpoint));
+            DoHResolver resolver = new DoHResolver(List.of(endpoint), true);
 
             List<InetAddress> resolved = resolver.resolve("mirror.example.invalid", 3000);
             assertEquals(1, resolved.size());
@@ -269,7 +269,7 @@ public class CensorshipResistantFetcherTest {
             listener.setDaemon(true);
             listener.start();
 
-            CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher();
+            CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher(true);
             String httpsUrl = "https://localhost:" + tlsSink.getLocalPort() + "/manifest.json";
 
             // Expect IOException because tlsSink closes after reading ClientHello
@@ -309,7 +309,7 @@ public class CensorshipResistantFetcherTest {
             String url1 = "http://127.0.0.1:" + badRedirect.getAddress().getPort() + "/manifest.json";
             String url2 = "http://127.0.0.1:" + goodMirror.getAddress().getPort() + "/manifest.json";
 
-            CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher();
+            CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher(true);
             byte[] actual = fetcher.fetchBytes(List.of(url1, url2), null, 3000, 1024 * 1024);
             assertArrayEquals(expected, actual);
         } finally {
@@ -342,7 +342,8 @@ public class CensorshipResistantFetcherTest {
             CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher(
                     new DoHResolver(),
                     passthroughTlsFactory,
-                    (host, session) -> true
+                    (host, session) -> true,
+                    true
             );
 
             IOException ex = assertThrows(IOException.class, () ->
@@ -375,7 +376,7 @@ public class CensorshipResistantFetcherTest {
 
         try {
             String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/sub";
-            CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher();
+            CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher(true);
             Map<String, String> headers = new LinkedHashMap<>();
             headers.put("X-HWID", "0123456789abcdef");
             headers.put("X-Device-OS", "Android");
@@ -452,7 +453,7 @@ public class CensorshipResistantFetcherTest {
         server.start();
 
         try {
-            CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher();
+            CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher(true);
             String okUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/gzip-ok";
             String bombUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/gzip-bomb";
 
@@ -491,7 +492,10 @@ public class CensorshipResistantFetcherTest {
 
         try {
             String deadDohUrl = "http://127.0.0.1:" + deadDoh.getAddress().getPort() + "/dns-query";
-            CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher(new DoHResolver(List.of(deadDohUrl)));
+            CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher(
+                    new DoHResolver(List.of(deadDohUrl), true),
+                    true
+            );
             String targetUrl = "http://localhost:" + target.getAddress().getPort() + "/sub";
 
             byte[] actual = fetcher.fetchBytes(List.of(targetUrl), null, 3000, 64 * 1024);
@@ -547,7 +551,7 @@ public class CensorshipResistantFetcherTest {
             acceptThread.setDaemon(true);
             acceptThread.start();
 
-            CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher();
+            CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher(true);
             IOException exLoopback = assertThrows(IOException.class, () -> fetcher.fetchBytes(
                     List.of("http://public.example.invalid:" + httpPort + "/start"),
                     creds,
@@ -569,6 +573,63 @@ public class CensorshipResistantFetcherTest {
         } finally {
             server.stop(0);
             executor.shutdownNow();
+        }
+    }
+
+    @Test
+    public void productionMode_rejectsCleartextHttpPrivateLoopbackAndDisabledDirectFallback() throws Exception {
+        CensorshipResistantFetcher prodFetcher = new CensorshipResistantFetcher();
+
+        for (String blockedUrl : Arrays.asList(
+                "http://192.168.1.1/",
+                "http://169.254.169.254/",
+                "http://127.0.0.1/",
+                "https://169.254.169.254/",
+                "https://127.0.0.1/",
+                "http://example.com/"
+        )) {
+            assertThrows("Production fetcher must reject " + blockedUrl, IOException.class, () ->
+                    prodFetcher.fetchBytes(List.of(blockedUrl), null, 1000, 1024));
+        }
+
+        DoHResolver prodDoh = new DoHResolver(List.of("https://1.1.1.1/dns-query"));
+        assertTrue(prodDoh.resolve("127.0.0.1", 500).isEmpty());
+        assertTrue(prodDoh.resolve("localhost", 500).isEmpty());
+        assertTrue(prodDoh.resolve("192.168.1.1", 500).isEmpty());
+
+        AtomicInteger directHits = new AtomicInteger(0);
+        HttpServer target = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        target.createContext("/sub", exchange -> {
+            directHits.incrementAndGet();
+            byte[] body = "ok".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+        target.start();
+
+        int deadProxyPort;
+        try (ServerSocket tmp = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            deadProxyPort = tmp.getLocalPort();
+        }
+
+        try {
+            SessionCredentials deadProxy = SessionCredentials.of(deadProxyPort, 0, "u", "p");
+            CensorshipResistantFetcher testFetcher = new CensorshipResistantFetcher(true);
+            String url = "http://127.0.0.1:" + target.getAddress().getPort() + "/sub";
+            assertThrows(IOException.class, () -> testFetcher.fetchBytes(
+                    List.of(url),
+                    deadProxy,
+                    1000,
+                    1024,
+                    "v2rayNG/1.10.16",
+                    Collections.emptyMap(),
+                    false
+            ));
+            assertEquals("allowDirectFallback=false must not fall back to direct fetch", 0, directHits.get());
+        } finally {
+            target.stop(0);
         }
     }
 

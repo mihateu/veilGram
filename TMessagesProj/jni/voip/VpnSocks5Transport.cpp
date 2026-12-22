@@ -691,6 +691,11 @@ UdpAssociateResult VpnSocks5Transport::OpenUdpAssociateSession(const Socks5Confi
     }
 
     std::string relayHost = NormalizeRelayAddress(bndHost, cfg.host);
+    if (!IsLoopbackHost(relayHost)) {
+        result.errNo = EACCES;
+        ::close(fd);
+        return result;
+    }
     result.session = UdpAssociateSession(fd, std::move(relayHost), bndPort);
     result.errNo = 0;
     return result;

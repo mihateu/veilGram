@@ -14,7 +14,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
@@ -539,6 +539,23 @@ def _cmd_import_url(args: argparse.Namespace) -> int:
     if args.client in state["clients"]:
         print(f"Error: client already exists: {args.client}", file=sys.stderr)
         return 1
+
+    parsed_canon = urlsplit(canonicalize_legacy_url(args.sub_url))
+    token_candidates: list[str] = []
+    path_segments = [seg for seg in parsed_canon.path.split("/") if seg]
+    if path_segments:
+        token_candidates.append(path_segments[-1])
+    if parsed_canon.query:
+        for vals in parse_qs(parsed_canon.query, keep_blank_values=True).values():
+            token_candidates.extend(vals)
+    token_segment = max(token_candidates, key=len) if token_candidates else ""
+    if len(token_segment) < 16 or len(set(token_segment)) < 8:
+        print(
+            "WARNING: Legacy subscription URL token looks short or low-entropy "
+            f"(len={len(token_segment)}, distinct={len(set(token_segment))}). "
+            "Recommend using 'issue' (tgvpn://v1/...) for stronger entropy in public manifest.json.",
+            file=sys.stderr,
+        )
 
     client_secret = derive_legacy_client_secret(args.sub_url)
     slot_id = derive_slot_id(client_secret)
