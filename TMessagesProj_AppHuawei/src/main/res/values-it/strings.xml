@@ -2,4 +2,7 @@
 <resources>
     <string name="AppName">veilGram</string>
     <string name="AppNameBeta">veilGram Beta</string>
+    <string name="Page1Title">veilGram</string>
+    <string name="Page1Message">Unofficial Android client for Telegram based on DrKLO/Telegram with built-in censorship bypass powered by Xray-core without using Android\'s system VpnService.</string>
+    <string name="TelegramVersion">veilGram for Android %1$s</string>
 </resources>
