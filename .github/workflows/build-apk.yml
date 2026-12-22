@@ -1,4 +1,4 @@
-name: Build Unified VPN-Bypass APK
+name: Build Unified veilGram APK
 
 on:
   workflow_dispatch:
@@ -64,18 +64,33 @@ jobs:
         with:
           go-version: "1.26.x"
 
-      - name: Set up Android SDK, NDK 27.2.12479018 & CMake 3.22.1
-        uses: android-actions/setup-android@v3
-
       - name: Install native build dependencies (nasm)
         run: |
           sudo apt-get update
           sudo apt-get install -y nasm
 
-      - name: Install Android SDK components
+      - name: Set up Android SDK, NDK 27.2.12479018 & CMake 3.22.1
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager \
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER=""
+          if [ -x "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          else
+            SDKMANAGER="$(find "${SDK_ROOT}/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          if [ -z "${SDKMANAGER}" ]; then
+            echo "Error: sdkmanager not found under ${SDK_ROOT}/cmdline-tools" >&2
+            exit 1
+          fi
+          echo "Using sdkmanager: ${SDKMANAGER}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "${GITHUB_ENV}"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "${GITHUB_ENV}"
+          echo "ANDROID_NDK_HOME=${SDK_ROOT}/ndk/27.2.12479018" >> "${GITHUB_ENV}"
+          echo "$(dirname "${SDKMANAGER}")" >> "${GITHUB_PATH}"
+          echo "${SDK_ROOT}/platform-tools" >> "${GITHUB_PATH}"
+
+          { yes || true; } | "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --licenses >/dev/null || true
+          "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" \
             "platforms;android-36" \
             "build-tools;36.0.0" \
             "platform-tools" \
@@ -156,6 +171,6 @@ jobs:
       - name: Upload signed APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: telegram-vpnbypass-afat-release-apk
+          name: veilgram-afat-release-apk
           path: TMessagesProj_AppHuawei/build/outputs/apk/**/*.apk
           if-no-files-found: error
