@@ -19,6 +19,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -502,6 +503,75 @@ public class CensorshipResistantFetcherTest {
         }
     }
 
+    @Test
+    public void fetchBytes_externalToPrivateOrLoopbackRedirect_isRejected() throws Exception {
+        AtomicInteger secretHits = new AtomicInteger(0);
+        AtomicBoolean authSucceeded = new AtomicBoolean(false);
+        ExecutorService executor = Executors.newCachedThreadPool();
+
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        int httpPort = server.getAddress().getPort();
+        server.createContext("/start", exchange -> {
+            exchange.getResponseHeaders().set("Location", "http://127.0.0.1:" + httpPort + "/secret");
+            exchange.sendResponseHeaders(302, -1);
+        });
+        server.createContext("/start-meta", exchange -> {
+            exchange.getResponseHeaders().set("Location", "http://169.254.169.254/latest/meta-data");
+            exchange.sendResponseHeaders(302, -1);
+        });
+        server.createContext("/secret", exchange -> {
+            secretHits.incrementAndGet();
+            byte[] body = "secret".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+        server.start();
+
+        try (ServerSocket socksListener = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))) {
+            int socksPort = socksListener.getLocalPort();
+            SessionCredentials creds = SessionCredentials.of(socksPort, 0, "tguser_ssrf", "tgpass_ssrf_secret");
+            Map<String, String> hostOverrides = Map.of("public.example.invalid", "127.0.0.1");
+
+            Thread acceptThread = new Thread(() -> {
+                while (!socksListener.isClosed()) {
+                    try {
+                        Socket client = socksListener.accept();
+                        executor.submit(() -> handleSocks5(client, creds, authSucceeded, hostOverrides));
+                    } catch (IOException ignored) {
+                        break;
+                    }
+                }
+            });
+            acceptThread.setDaemon(true);
+            acceptThread.start();
+
+            CensorshipResistantFetcher fetcher = new CensorshipResistantFetcher();
+            IOException exLoopback = assertThrows(IOException.class, () -> fetcher.fetchBytes(
+                    List.of("http://public.example.invalid:" + httpPort + "/start"),
+                    creds,
+                    3000,
+                    1024 * 1024
+            ));
+            assertNotNullCauseMessage(exLoopback, "private/loopback");
+
+            IOException exMeta = assertThrows(IOException.class, () -> fetcher.fetchBytes(
+                    List.of("http://public.example.invalid:" + httpPort + "/start-meta"),
+                    creds,
+                    3000,
+                    1024 * 1024
+            ));
+            assertNotNullCauseMessage(exMeta, "private/loopback");
+
+            assertTrue(authSucceeded.get());
+            assertEquals(0, secretHits.get());
+        } finally {
+            server.stop(0);
+            executor.shutdownNow();
+        }
+    }
+
     private static void assertNotNullCauseMessage(Throwable t, String needle) {
         Throwable cur = t;
         while (cur != null) {
@@ -671,6 +741,15 @@ public class CensorshipResistantFetcherTest {
     }
 
     private static void handleSocks5(Socket client, SessionCredentials expected, AtomicBoolean authSucceeded) {
+        handleSocks5(client, expected, authSucceeded, Collections.emptyMap());
+    }
+
+    private static void handleSocks5(
+            Socket client,
+            SessionCredentials expected,
+            AtomicBoolean authSucceeded,
+            Map<String, String> hostOverrides
+    ) {
         try (Socket c = client) {
             InputStream in = c.getInputStream();
             OutputStream out = c.getOutputStream();
@@ -730,7 +809,8 @@ public class CensorshipResistantFetcherTest {
             byte[] portBytes = in.readNBytes(2);
             int destPort = ((portBytes[0] & 0xFF) << 8) | (portBytes[1] & 0xFF);
 
-            try (Socket upstream = new Socket(destHost, destPort)) {
+            String connectHost = hostOverrides.getOrDefault(destHost, destHost);
+            try (Socket upstream = new Socket(connectHost, destPort)) {
                 out.write(new byte[]{0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0});
                 out.flush();
 

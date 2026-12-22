@@ -159,8 +159,8 @@ python3 tools/sub-admin/sub_admin.py build-manifest \
 
 Собирается единый универсальный APK из модуля `:TMessagesProj_AppHuawei` (`afatRelease`, ABI: `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`), который автоматически выбирает Firebase Cloud Messaging (GMS) или Huawei Push Kit (HMS) при запуске.
 
-1. **`APP_ID` и `APP_HASH` (`TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java`):**
-   Зарегистрируйте собственное приложение на <https://my.telegram.org> и замените значения `APP_ID` и `APP_HASH` (или передайте через секреты `TELEGRAM_APP_ID` и `TELEGRAM_APP_HASH` в Docker / GitHub Actions).
+1. **`APP_ID` и `APP_HASH` (`local.secrets.env` + нативная C++ обфускация, без правки `BuildVars.java`):**
+   Зарегистрируйте собственное приложение на <https://my.telegram.org>, запишите `TELEGRAM_APP_ID` и `TELEGRAM_APP_HASH` в файл `local.secrets.env` в корне репозитория (`chmod 600 local.secrets.env`) и сгенерируйте нативный заголовок командой `python3 tools/gen_native_credentials.py` (вызывается автоматически в `scripts/build-local.sh`, `Dockerfile.build` и CI). Скрипт компилирует XOR/rotated-обфусцированные учётные данные в `TMessagesProj/jni/voip/VpnApiCredentialsGenerated.h` (в `.gitignore` и `.dockerignore`), не затрагивая отслеживаемый `BuildVars.java`. Для GitHub Actions задайте секреты репозитория `TELEGRAM_APP_ID` и `TELEGRAM_APP_HASH`.
 2. **Ключ подписи APK (`TMessagesProj/config/release.keystore`):**
    Сгенерируйте постоянный релизный keystore (утеря keystore сделает невозможным обновление APK поверх установленной версии без переустановки):
    ```bash

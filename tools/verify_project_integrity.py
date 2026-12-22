@@ -27,9 +27,11 @@ ISOLATED_PREFIXES = (
 
 ISOLATED_EXACT_FILES = {
     "Dockerfile.build",
+    ".dockerignore",
 }
 
 APPROVED_UPSTREAM_HOOKS = {
+    "README.md",
     "gradle.properties",
     ".gitignore",
     "settings.gradle",
@@ -61,6 +63,7 @@ FORBIDDEN_SUBMODULE_PREFIXES = (
 
 REQUIRED_ARTIFACTS = (
     "Dockerfile.build",
+    ".dockerignore",
     ".github/workflows/build-apk.yml",
     "scripts/build-libxray.sh",
     "scripts/build-local.sh",
@@ -139,14 +142,19 @@ def check_java_core_tests(repo_root: Path) -> list[str]:
 def check_python_subadmin_tests(repo_root: Path) -> list[str]:
     venv_python = repo_root / "tools" / "sub-admin" / ".venv" / "bin" / "python"
     py_exe = str(venv_python) if venv_python.exists() else sys.executable
-    cmd = [py_exe, "-B", "-m", "unittest", "discover", "-s", "tools/sub-admin", "-p", "test_*.py"]
-    res = run_cmd(cmd, repo_root, capture=True)
-    if res.returncode != 0:
-        return [
-            f"Python sub-admin tests failed (exit {res.returncode}):\n"
-            f"{res.stdout}\n{res.stderr}".strip()
-        ]
-    return []
+    errors: list[str] = []
+    for start_dir, label in (
+        ("tools/sub-admin", "Python sub-admin tests"),
+        ("tools", "Python tools tests"),
+    ):
+        cmd = [py_exe, "-B", "-m", "unittest", "discover", "-s", start_dir, "-p", "test_*.py"]
+        res = run_cmd(cmd, repo_root, capture=True)
+        if res.returncode != 0:
+            errors.append(
+                f"{label} failed (exit {res.returncode}):\n"
+                f"{res.stdout}\n{res.stderr}".strip()
+            )
+    return errors
 
 
 def check_cpp_asan_tests(repo_root: Path) -> list[str]:
@@ -346,8 +354,25 @@ def check_security_invariants(repo_root: Path, changed_paths: list[str]) -> list
         if "OutboundNodeValidator.isForbiddenTargetHost" not in doh_text:
             errors.append("DoHResolver.java must validate resolved IPs with OutboundNodeValidator.isForbiddenTargetHost")
 
-    # 5. No private keys / keystores tracked or added
-    sensitive_suffixes = (".secret.json", ".secrets.env", ".keystore", ".jks", ".pem")
+    # 5. No private keys / keystores / generated secrets / manifests tracked or added
+    sensitive_suffixes = (
+        ".secret.json",
+        ".secrets.env",
+        ".keystore",
+        ".jks",
+        ".pem",
+        ".p12",
+        ".key",
+        ".manifest.json",
+    )
+    sensitive_basenames = {
+        "manifest.json",
+        "VpnApiCredentialsGenerated.h",
+    }
+
+    def is_sensitive_path(path: str) -> bool:
+        return path.endswith(sensitive_suffixes) or Path(path).name in sensitive_basenames
+
     ls_res = run_cmd(["git", "ls-files"], repo_root)
     if ls_res.returncode != 0:
         errors.append(f"git ls-files failed: {ls_res.stderr.strip()}")
@@ -356,12 +381,12 @@ def check_security_invariants(repo_root: Path, changed_paths: list[str]) -> list
             tracked = tracked.strip()
             if not tracked:
                 continue
-            if tracked.endswith(sensitive_suffixes) and tracked not in UPSTREAM_ALLOWED_KEYSTORES:
-                errors.append(f"Sensitive key/keystore file tracked in git: {tracked}")
+            if is_sensitive_path(tracked) and tracked not in UPSTREAM_ALLOWED_KEYSTORES:
+                errors.append(f"Sensitive key/keystore/secret file tracked in git: {tracked}")
 
     for changed in changed_paths:
-        if changed.endswith(sensitive_suffixes):
-            errors.append(f"Sensitive key/keystore file modified or added in branch: {changed}")
+        if is_sensitive_path(changed):
+            errors.append(f"Sensitive key/keystore/secret file modified or added in branch: {changed}")
 
     # 6. Required build/CI/docs artifacts and executable + bash -n checks
     for rel in REQUIRED_ARTIFACTS:

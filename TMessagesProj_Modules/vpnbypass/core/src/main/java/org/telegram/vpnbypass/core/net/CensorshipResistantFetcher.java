@@ -135,6 +135,7 @@ public final class CensorshipResistantFetcher {
         int effectiveMaxBytes = Math.min(maxBytes, MAX_PAYLOAD_BYTES);
         int effectiveTimeoutMs = timeoutMs > 0 ? timeoutMs : 10_000;
         IOException lastFailure = null;
+        Set<String> securityRejectedUrls = new HashSet<>();
 
         if (activeLocalProxy != null) {
             for (String url : candidateUrls) {
@@ -147,6 +148,10 @@ public final class CensorshipResistantFetcher {
                             effectiveUa,
                             sanitizedHeaders
                     );
+                } catch (RedirectSecurityException e) {
+                    lastFailure = e;
+                    securityRejectedUrls.add(url);
+                    SafeLogger.warn(TAG, "Proxy fetch rejected redirect, trying next candidate: " + e.getMessage());
                 } catch (IOException e) {
                     lastFailure = e;
                     SafeLogger.warn(TAG, "Proxy fetch failed, trying next candidate: " + e.getMessage());
@@ -155,6 +160,9 @@ public final class CensorshipResistantFetcher {
         }
 
         for (String url : candidateUrls) {
+            if (securityRejectedUrls.contains(url)) {
+                continue;
+            }
             try {
                 return fetchWithRedirects(
                         url,
@@ -206,7 +214,13 @@ public final class CensorshipResistantFetcher {
                 URI nextUri = parseHttpUri(resolved.toString());
                 if ("https".equalsIgnoreCase(current.getScheme())
                         && !"https".equalsIgnoreCase(nextUri.getScheme())) {
-                    throw new IOException("Refusing HTTPS to HTTP redirect downgrade");
+                    throw new RedirectSecurityException("Refusing HTTPS to HTTP redirect downgrade");
+                }
+                String currentHost = extractHost(current);
+                String nextHost = extractHost(nextUri);
+                if (!isLocalhostOrLoopbackLiteral(currentHost)
+                        && OutboundNodeValidator.isForbiddenTargetHost(nextHost)) {
+                    throw new RedirectSecurityException("Refusing redirect to private/loopback host");
                 }
                 current = nextUri;
                 continue;
@@ -805,6 +819,12 @@ public final class CensorshipResistantFetcher {
             return formattedHost;
         }
         return formattedHost + ":" + port;
+    }
+
+    private static final class RedirectSecurityException extends IOException {
+        RedirectSecurityException(String message) {
+            super(message);
+        }
     }
 
     private static final class HttpResponse {

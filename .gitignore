@@ -25,3 +25,11 @@ tools/sub-admin/.venv/
 build-out/
 TMessagesProj_Modules/vpnbypass/libs/*.aar
 TMessagesProj_Modules/vpnbypass/libs/*.jar
+manifest.json
+*.manifest.json
+**/__pycache__/
+*.py[cod]
+*.jks
+*.p12
+*.pem
+*.key
