@@ -5,8 +5,16 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
+
+	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/session"
+	"github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/features/routing"
+	routing_session "github.com/xtls/xray-core/features/routing/session"
+	"github.com/xtls/xray-core/infra/conf/serial"
 )
 
 func reserveFreePort(t *testing.T) int {
@@ -44,12 +52,35 @@ func wrapOperationalConfig(port int, outboundJSON string) string {
     "rules": [
       {
         "type": "field",
-        "ip": ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "::1/128", "fc00::/7"],
+        "ip": [
+          "127.0.0.0/8",
+          "10.0.0.0/8",
+          "172.16.0.0/12",
+          "192.168.0.0/16",
+          "169.254.0.0/16",
+          "100.64.0.0/10",
+          "0.0.0.0/8",
+          "224.0.0.0/4",
+          "240.0.0.0/4",
+          "::1/128",
+          "fc00::/7",
+          "fe80::/10",
+          "ff00::/8",
+          "64:ff9b::/96"
+        ],
         "outboundTag": "block-private"
       },
       {
         "type": "field",
-        "domain": ["localhost", "domain:local"],
+        "domain": [
+          "localhost",
+          "domain:local",
+          "home.arpa",
+          "domain:home.arpa",
+          "domain:lan",
+          "domain:internal",
+          "domain:localdomain"
+        ],
         "outboundTag": "block-private"
       }
     ]
@@ -235,8 +266,39 @@ func TestStartInstance_MultiProbeAndRejectInvalidConfigs(t *testing.T) {
   "routing": {
     "domainStrategy": "IPIfNonMatch",
     "rules": [
-      {"type": "field", "ip": ["127.0.0.0/8", "10.0.0.0/8", "::1/128"], "outboundTag": "block-private"},
-      {"type": "field", "domain": ["localhost", "domain:local"], "outboundTag": "block-private"},
+      {
+        "type": "field",
+        "ip": [
+          "127.0.0.0/8",
+          "10.0.0.0/8",
+          "172.16.0.0/12",
+          "192.168.0.0/16",
+          "169.254.0.0/16",
+          "100.64.0.0/10",
+          "0.0.0.0/8",
+          "224.0.0.0/4",
+          "240.0.0.0/4",
+          "::1/128",
+          "fc00::/7",
+          "fe80::/10",
+          "ff00::/8",
+          "64:ff9b::/96"
+        ],
+        "outboundTag": "block-private"
+      },
+      {
+        "type": "field",
+        "domain": [
+          "localhost",
+          "domain:local",
+          "home.arpa",
+          "domain:home.arpa",
+          "domain:lan",
+          "domain:internal",
+          "domain:localdomain"
+        ],
+        "outboundTag": "block-private"
+      },
       {"type": "field", "inboundTag": ["probe-in-0"], "outboundTag": "candidate-out-0"},
       {"type": "field", "inboundTag": ["probe-in-1"], "outboundTag": "candidate-out-1"}
     ]
@@ -443,5 +505,97 @@ func TestVerifyTelegramMtprotoTarget(t *testing.T) {
 	rstRtt := verifyTelegramMtprotoTarget(socksAddr, "tguser", "tgpass", rstHost, rstPort, 2*time.Second)
 	if rstRtt != -1 {
 		t.Fatalf("Expected -1 for TCP close/RST, got %d", rstRtt)
+	}
+}
+
+func TestRoutingRules_BlockPrivateAndAllowTelegramDCs(t *testing.T) {
+	port := reserveFreePort(t)
+	cfg := wrapOperationalConfig(port, `{
+		"tag": "proxy-out",
+		"protocol": "trojan",
+		"settings": {"servers": [{"address": "198.51.100.10", "port": 443, "password": "trojanPass"}]},
+		"streamSettings": {
+			"network": "tcp",
+			"security": "tls",
+			"tlsSettings": {"serverName": "trojan.example.com", "allowInsecure": false}
+		}
+	}`)
+
+	if err := ValidateConfig(cfg); err != nil {
+		t.Fatalf("ValidateConfig failed on full 14 CIDRs + 7 domains: %v", err)
+	}
+
+	coreConfig, err := serial.LoadJSONConfig(strings.NewReader(cfg))
+	if err != nil {
+		t.Fatalf("LoadJSONConfig failed: %v", err)
+	}
+	inst, err := core.New(coreConfig)
+	if err != nil {
+		t.Fatalf("core.New failed: %v", err)
+	}
+	defer inst.Close()
+
+	router := inst.GetFeature(routing.RouterType()).(routing.Router)
+	if router == nil {
+		t.Fatalf("routing.Router feature is nil")
+	}
+
+	blockedTargets := []string{
+		"127.0.0.1",
+		"192.168.1.1",
+		"224.0.0.1",
+		"240.0.0.1",
+		"fc00::1",
+		"fe80::1",
+		"ff02::1",
+		"64:ff9b::192.0.2.1",
+		"::ffff:127.0.0.1",
+		"::ffff:192.168.1.1",
+		"localhost",
+		"printer.local",
+		"router.home.arpa",
+		"nas.lan",
+		"api.internal",
+		"host.localdomain",
+	}
+	for _, target := range blockedTargets {
+		ctx := &routing_session.Context{
+			Inbound: &session.Inbound{Tag: "socks-in"},
+			Outbound: &session.Outbound{
+				Target: xnet.TCPDestination(xnet.ParseAddress(target), 443),
+			},
+		}
+		route, err := router.PickRoute(ctx)
+		if err != nil {
+			t.Fatalf("PickRoute(%s) returned error %v, expected block-private", target, err)
+		}
+		if route.GetOutboundTag() != "block-private" {
+			t.Fatalf("PickRoute(%s) = %q, expected %q", target, route.GetOutboundTag(), "block-private")
+		}
+	}
+
+	allowedTargets := []string{
+		"149.154.167.50",
+		"91.108.56.130",
+		"::ffff:149.154.167.50",
+		"2001:67c:4e8:f002::a",
+		"telegram.org",
+	}
+	for _, target := range allowedTargets {
+		ctx := &routing_session.Context{
+			Inbound: &session.Inbound{Tag: "socks-in"},
+			Outbound: &session.Outbound{
+				Target: xnet.TCPDestination(xnet.ParseAddress(target), 443),
+			},
+		}
+		route, err := router.PickRoute(ctx)
+		if err == nil && route.GetOutboundTag() == "block-private" {
+			t.Fatalf("PickRoute(%s) unexpectedly routed to block-private", target)
+		}
+	}
+
+	invalidMappedCfg := strings.Replace(cfg, `"64:ff9b::/96"`, `"64:ff9b::/96", "::ffff:0:0/96"`, 1)
+	if err := ValidateConfig(invalidMappedCfg); err == nil {
+		t.Fatalf("Expected ValidateConfig to reject ::ffff:0:0/96")
 	}
 }

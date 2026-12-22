@@ -24,6 +24,9 @@ public final class XrayConfigSynthesizer {
 
     private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().setPrettyPrinting().create();
 
+    // Do NOT add "::ffff:0:0/96" here: Xray-core's infra/conf converts IPv4-mapped IPv6 CIDRs
+    // to 4-byte IPv4 and rejects /96 ("invalid network mask for router: 96"), while Xray
+    // automatically unwraps ::ffff:x.x.x.x destinations to IPv4 before CIDR matching.
     private static final List<String> PRIVATE_IP_CIDRS = Collections.unmodifiableList(Arrays.asList(
             "127.0.0.0/8",
             "10.0.0.0/8",
@@ -38,8 +41,7 @@ public final class XrayConfigSynthesizer {
             "fc00::/7",
             "fe80::/10",
             "ff00::/8",
-            "64:ff9b::/96",
-            "::ffff:0:0/96"
+            "64:ff9b::/96"
     ));
 
     private static final List<String> PRIVATE_DOMAINS = Collections.unmodifiableList(Arrays.asList(

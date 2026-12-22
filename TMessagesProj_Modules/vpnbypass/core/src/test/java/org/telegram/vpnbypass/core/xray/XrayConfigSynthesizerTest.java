@@ -90,7 +90,7 @@ public class XrayConfigSynthesizerTest {
         assertTrue(ipArrStr.contains("240.0.0.0/4"));
         assertTrue(ipArrStr.contains("ff00::/8"));
         assertTrue(ipArrStr.contains("64:ff9b::/96"));
-        assertTrue(ipArrStr.contains("::ffff:0:0/96"));
+        assertFalse(ipArrStr.contains("::ffff:0:0/96"));
         assertFalse(ipRule.has("domain"));
         JsonObject domRule = rules.get(1).getAsJsonObject();
         assertEquals("block-private", domRule.get("outboundTag").getAsString());
