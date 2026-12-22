@@ -1,6 +1,6 @@
 # Руководство оператора: встроенный VPN-обход и управление подписками
 
-Этот документ описывает полный цикл эксплуатации форка Telegram для Android со встроенным изолированным Xray-ядром (без `VpnService`, без перехвата трафика других приложений): от генерации ключей оператора и выдачи доступов пользователям до удалённой смены домена панели, сборки единого GMS+HMS APK и обновления на новые версии официального `DrKLO/Telegram`.
+Этот документ описывает полный цикл эксплуатации **veilGram** — форка Android-клиента Telegram (`APP_PACKAGE=io.github.mihateu.veilgram`) со встроенным изолированным Xray-ядром (без `VpnService`, без перехвата трафика других приложений): от генерации ключей оператора и выдачи доступов пользователям до удалённой смены домена панели, сборки единого GMS+HMS APK и обновления на новые версии официального `DrKLO/Telegram`.
 
 ---
 
@@ -52,7 +52,7 @@ python3 tools/sub-admin/sub_admin.py init \
 
 ## 3. Подключение пользователей (два сценария)
 
-В клиенте Telegram пользователь открывает:
+В клиенте veilGram пользователь открывает:
 **Настройки → Данные и память → Настройки прокси → Обход блокировок (VPN-подписка)**
 и нажимает **«Ключ / URL подписки»** (или сразу переходит к вводу, включив тумблер **«Встроенный обход блокировок»**).
 
@@ -171,7 +171,7 @@ python3 tools/sub-admin/sub_admin.py build-manifest \
    ```
    Укажите пароли и alias через переменные окружения `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD` (или секреты GitHub Actions `RELEASE_KEYSTORE_B64`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD`).
 3. **Firebase (`TMessagesProj_AppHuawei/google-services.json`) и Huawei (`TMessagesProj_AppHuawei/agconnect-services.json`):**
-   - Для работы FCM-пушей со своим `APP_PACKAGE` и SHA-256 подписи замените `google-services.json` из Firebase Console (секрет `GOOGLE_SERVICES_JSON_B64` в CI).
+   - Для работы FCM-пушей со своим `APP_PACKAGE` (по умолчанию `io.github.mihateu.veilgram`) и SHA-256 подписи замените `google-services.json` из Firebase Console (секрет `GOOGLE_SERVICES_JSON_B64` в CI).
    - Для HMS-пушей на устройствах Huawei без GMS обновите `agconnect-services.json` из AppGallery Connect (секрет `AGCONNECT_SERVICES_JSON_B64`).
 4. **Поведение при кастомной подписи и на Huawei/Honor (EMUI / HarmonyOS):**
    - Если облачные пуши недоступны (например, на форке с кастомной подписью без собственного Firebase/AGC проекта сервер Telegram возвращает ошибку регистрации пуша `__FIREBASE_FAILED__` или `__HUAWEI_FAILED__`), `VpnBypassController` автоматически переводит фоновое состояние в **`ACTIVE_KEEPALIVE`** (`NotificationsService` поддерживает лёгкий MTProto-канал через прокси, чтобы сообщения продолжали приходить).

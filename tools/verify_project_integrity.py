@@ -17,6 +17,7 @@ DEFAULT_UPSTREAM_BASE = "4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7"
 
 ISOLATED_PREFIXES = (
     "TMessagesProj_Modules/vpnbypass/",
+    "TMessagesProj_AppHuawei/src/main/res/",
     "TMessagesProj/jni/voip/VpnSocks5",
     "TMessagesProj/jni/voip/tests/",
     "tools/",

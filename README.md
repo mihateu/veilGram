@@ -1,10 +1,12 @@
-# Telegram Android · VPN-Subscription Bypass
+<img src="docs/assets/veilgram-icon.png" width="96" alt="veilGram" />
 
-Неофициальный клиент Android на базе [`DrKLO/Telegram`](https://github.com/DrKLO/Telegram) (`13.4.6`) со встроенным обходом блокировок на ядре `Xray-core` без использования системного `VpnService`.
+# veilGram
+
+**veilGram** — неофициальный клиент Android для сети Telegram на базе [`DrKLO/Telegram`](https://github.com/DrKLO/Telegram) (`13.4.6`) со встроенным обходом блокировок на ядре `Xray-core` без использования системного `VpnService`.
 
 Вы просто вставляете ссылку на вашу обычную VPN-подписку прямо в приложение — и Telegram (чаты, медиа, голосовые/видеозвонки и Mini Apps) работает независимо от системного VPN, не затрагивая трафик других приложений на устройстве.
 
-`База: DrKLO/Telegram 13.4.6` · `Ядро: Xray-core` · `Android 6.0+` · `GMS + Huawei HMS` · `Без VpnService`
+`Пакет: io.github.mihateu.veilgram` · `База: DrKLO/Telegram 13.4.6` · `Ядро: Xray-core` · `Android 6.0+` · `GMS + Huawei HMS` · `Без VpnService`
 
 ---
 
@@ -55,7 +57,7 @@
 
 > **Обязательно перед сборкой:** получите собственные `api_id` и `api_hash` на <https://my.telegram.org>. Без собственных ключей API Telegram сервер вернёт ошибку `API_ID_PUBLISHED_FLOOD` и не позволит авторизоваться.
 
-Во всех способах ниже собирается единый универсальный релизный APK (`:TMessagesProj_AppHuawei:assembleAfatRelease`) под 4 ABI (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) с поддержкой GMS и HMS.
+Во всех способах ниже собирается единый универсальный релизный APK (`:TMessagesProj_AppHuawei:assembleAfatRelease`, `APP_PACKAGE=io.github.mihateu.veilgram`) под 4 ABI (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) с поддержкой GMS и HMS.
 
 ### Способ 1 — GitHub Actions (рекомендуется, без установки Android SDK)
 
@@ -257,6 +259,6 @@ python3 -B tools/verify_project_integrity.py
 
 ## Лицензия и требования Telegram API
 
-- Проект является неофициальным клиентом на базе исходного кода [`DrKLO/Telegram`](https://github.com/DrKLO/Telegram) и распространяется по лицензии **GNU GPLv2** (см. [`LICENSE`](LICENSE)). При распространении модифицированных сборок вы обязаны публиковать исходный код ваших изменений.
+- Проект (`veilGram`) является неофициальным клиентом для сети Telegram на базе исходного кода [`DrKLO/Telegram`](https://github.com/DrKLO/Telegram) и распространяется по лицензии **GNU GPLv2** (см. [`LICENSE`](LICENSE)). При распространении модифицированных сборок вы обязаны публиковать исходный код ваших изменений.
+- Клиент уже использует собственное название (**`veilGram`**), идентификатор пакета (**`APP_PACKAGE=io.github.mihateu.veilgram`**) и собственный логотип; если вы собираете и публикуете собственный форк, выберите для него собственные название, `APP_PACKAGE` и иконку.
 - При создании собственной сборки обязательно используйте собственные `api_id` и `api_hash` с <https://my.telegram.org> и соблюдайте [правила безопасности Telegram MTProto](https://core.telegram.org/mtproto/security_guidelines).
-- При публичной дистрибуции модифицированного клиента не используйте официальное название «Telegram» и оригинальный логотип.
